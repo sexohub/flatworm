@@ -249,23 +249,80 @@ class RootfsInstaller(
                 val packages = distro.basePackages.joinToString(" ")
                 var lastFailure: ProotResult? = null
                 for (mirror in ALPINE_MIRRORS) {
+                    val host = mirror.substringAfter("://").substringBefore("/")
                     writeRepositories(mirror)
-                    onStep(InstallStep.BasePackages("Instalando paquetes base vía ${mirror.substringAfter("://").substringBefore("/")}"))
+                    onStep(InstallStep.BasePackages("Instalando paquetes base vía $host"))
+                    // --no-scripts: on real devices some apk post-install scripts
+                    // fail under proot on Android (the 91 packages get installed but
+                    // apk exits with "1 error" and marks the package broken, so
+                    // every mirror retry fails the same way). The few steps these
+                    // scripts actually do for the base system are done by hand in
+                    // postConfigureAlpine() below.
                     val result = launcher.execute(
                         distro = distro,
-                        script = "apk add --no-cache --no-progress $packages",
+                        script = "apk add --no-cache --no-progress --no-scripts $packages",
                         timeoutSeconds = 1200,
                         workingDirGuest = "/",
                         loginShell = false,
                     )
-                    tailLines(result.stdout, maxLines = 8).forEach(onLog)
-                    if (result.success) return
+                    if (result.success) {
+                        tailLines(result.stdout, maxLines = 4).forEach(onLog)
+                        tailLines(result.stderr, maxLines = 6).forEach(onLog)
+                        postConfigureAlpine(onLog)
+                        return
+                    }
                     lastFailure = result
-                    onLog("Mirror ${mirror.substringAfter("://").substringBefore("/")} falló; probando el siguiente…")
+                    onLog("✗ Mirror $host falló:")
+                    tailLines(result.stderr, maxLines = 8).forEach(onLog)
+                    tailLines(result.stdout, maxLines = 10).forEach(onLog)
                 }
-                throw IOException("apk add falló en todos los mirrors: ${sanitizeLogText(lastFailure?.failureDetail(400).orEmpty())}")
+                throw IOException("apk add falló en todos los mirrors: ${sanitizeLogText(combinedFailure(lastFailure))}")
             }
         }
+    }
+
+    /**
+     * Replacement for the apk scripts skipped with --no-scripts on Alpine:
+     * refresh the CA bundle (curl/npm/git HTTPS), register /bin/bash in
+     * /etc/shells (login shells) and verify bash really runs.
+     */
+    private suspend fun postConfigureAlpine(onLog: (String) -> Unit) {
+        val script = """
+            set -e
+            if [ -x /usr/sbin/update-ca-certificates ]; then
+              /usr/sbin/update-ca-certificates --fresh >/dev/null 2>&1 || /usr/sbin/update-ca-certificates >/dev/null 2>&1 || true
+            fi
+            if [ ! -s /etc/ssl/certs/ca-certificates.crt ] && [ -s /etc/ssl/cert.pem ]; then
+              mkdir -p /etc/ssl/certs
+              cp /etc/ssl/cert.pem /etc/ssl/certs/ca-certificates.crt
+            fi
+            touch /etc/shells
+            grep -qx '/bin/bash' /etc/shells || printf '%s\n' '/bin/bash' >> /etc/shells
+            [ -x /bin/bash ] || { echo 'bash no quedó instalado' >&2; exit 1; }
+            echo FLATWORM_ALPINE_OK
+        """.trimIndent()
+        val result = launcher.execute(
+            distro = Distro.ALPINE,
+            script = script,
+            timeoutSeconds = 120,
+            workingDirGuest = "/",
+            loginShell = false,
+        )
+        if (!result.success || !result.stdout.contains("FLATWORM_ALPINE_OK")) {
+            tailLines(result.stderr, maxLines = 6).forEach(onLog)
+            tailLines(result.stdout, maxLines = 6).forEach(onLog)
+            throw IOException("La configuración posterior de Alpine falló: ${sanitizeLogText(combinedFailure(result))}")
+        }
+        onLog("Alpine: bash registrado en /etc/shells y certificados CA actualizados.")
+    }
+
+    /** Tail of stderr plus stdout, so a failed step never hides its real error. */
+    private fun combinedFailure(result: ProotResult?, maxLines: Int = 8): String {
+        if (result == null) return "error desconocido"
+        val err = tailLines(result.stderr, maxLines = maxLines, maxLineLength = 220)
+        val out = tailLines(result.stdout, maxLines = maxLines, maxLineLength = 220)
+        val lines = (err + out).distinct()
+        return lines.joinToString("\n").ifBlank { result.error ?: "código de salida ${result.exitCode}" }
     }
 
     companion object {

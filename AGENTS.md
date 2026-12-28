@@ -17,8 +17,12 @@ Flatworm es una app Android (Kotlin + Jetpack Compose) que ejecuta un Linux lige
 
 - **Repo git local** en `~/Documents/flatworm`, rama `main`. Commits: `a811219` (código inicial 0.1.0), `755ec9a` (`AGENTS.md`), `9f8bdc1` y `8ab4100` (workflow CI + release), `bc35bda` (docs CI/release) y el commit de auditoría `v0.1.1` (ver `git log`).
 - **Repo GitHub:** <https://github.com/sexohub/flatworm> (público), remoto `origin` configurado, rama `main` y tag `v0.1.0` publicados. El workflow vive en `.github/workflows/android.yml`. Detalles de publicación y de cómo subir cambios en §9.
-- **CI y release:** `Android CI` en verde en `main` y en los tags `v0.1.0` y `v0.1.1`. Releases publicados con el APK debug (~12,8 MB): <https://github.com/sexohub/flatworm/releases> (`app-debug.apk`, descargable sin autenticación). El job `release` hace checkout, descarga el artefacto y usa `gh release create/upload` con `GITHUB_TOKEN`.
+- **CI y release:** `Android CI` en verde en `main` y en los tags `v0.1.0`, `v0.1.1` y `v0.1.2`. Releases publicados con el APK debug (~12,8 MB): <https://github.com/sexohub/flatworm/releases> (`app-debug.apk`, descargable sin autenticación). El job `release` hace checkout, descarga el artefacto y usa `gh release create/upload` con `GITHUB_TOKEN`.
 - **Última auditoría (v0.1.1):** corregidos 9 fallos reales — (1) crear proyecto no abría su terminal por una carrera con la lista cacheada; (2) extracción/configuración del rootfs en el hilo principal (riesgo de ANR); (3) cerrar una sesión aún no inicializada podía hacer `Os.kill(0, SIGKILL)` y matar el proceso de la app; (4) el reaper podía cerrar sesiones al instante tras dejar una terminal abierta >1 h; (5) contador de sesiones obsoleto en la lista; (6) cancelar/fallar durante la fase de agentes dejaba el rootfs base válido en disco pero la UI decía «no instalado»; (7) renombrar solo mayúsculas/minúsculas fallaba en almacenamiento externo case-insensitive; (8) números de pestaña duplicados tras cerrar una pestaña intermedia; (9) fugas de entradas en `lastViewedAt`. Detalle en el mensaje del commit de auditoría.
+- **Último arreglo (v0.1.2):**
+  - **Icono:** la imagen del gusano de plastilina que aportó el usuario se usa tal cual como icono adaptativo: `res/drawable-nodpi/ic_launcher_foreground.png` (864×864; la imagen recortada al cuadrado azul ocupa la zona visible de 72dp dentro del lienzo de 108dp, con las esquinas negras originales rellenas del azul de fondo) + `@color/ic_launcher_bg` (`#2F87A0`) como background. Sin capas generadas ni monochrome. `docs/icon/ic_launcher_512.png` es la vista 512 para tienda/README.
+  - **Instalación Alpine fallaba en móvil real:** `apk add` instalaba los 91 paquetes pero devolvía «1 error» (un script post-install de apk falla bajo proot en Android y apk marca el paquete como `broken`, haciendo fallar también los reintentos con otros mirrors). Ahora Alpine se instala con `apk add --no-cache --no-progress --no-scripts` y `postConfigureAlpine()` hace a mano lo necesario (actualizar certificados CA, registrar `/bin/bash` en `/etc/shells`, comprobar bash). Además el panel de error de Setup muestra las últimas líneas del log para diagnosticar.
+  - **Pendiente de confirmar en dispositivo:** reintentar Alpine con v0.1.2; si falla, el log visible en el panel de error dirá exactamente qué step falló.
 - **Última verificación local (en verde):**
   - `./gradlew clean testDebugUnitTest assembleDebug lintDebug` → `BUILD SUCCESSFUL`.
   - **21 tests** JVM: 19 se ejecutan siempre, 2 (`RealRootfsExtractionCheck`) se saltan salvo que se pasen los tarballs por variables de entorno.
@@ -200,6 +204,7 @@ $NDK/i686-linux-android26-clang    -shared -fPIC -O2 -o x86.so termux.c -llog
 - Ficheros de configuración post-extracción (DNS, apt, apk, puntos de montaje) → `RootfsInstaller.configure()`.
 - Perfil de PATH, probe, `.bash_profile` → `linux/GuestBootstrap.kt` y `app/src/main/assets/guest/**` (si cambias el asset, se copia solo al extraer y en cada `ensure()`; no hace falta cambiar Kotlin).
 - Reejecuta la simulación con proot en host si tocas listas de paquetes (ver §8) y actualiza `docs/ARQUITECTURA.md` §5.4.
+- **Alpine instala con `--no-scripts`:** los scripts post-install/trigger de apk no se ejecutan en el bootstrap. Si añades un paquete base que necesite un paso de post-instalación (como `ca-certificates` o `bash`), añádelo a `postConfigureAlpine()` en `RootfsInstaller.kt`. No vuelvas a activar los scripts sin probar el Setup Alpine en un dispositivo real.
 
 ## 6. Flujos críticos (para depurar)
 
@@ -277,7 +282,7 @@ git add -A && git commit -m "feat: ..."
 git push -u origin feat/mi-cambio        # abre PR si quieres; Actions corre en el PR
 # tras merge a main:
 git switch main && git pull
-git tag -a v0.1.1 -m "Flatworm 0.1.1" && git push origin v0.1.1   # build + GitHub Release con APK
+git tag -a v0.1.2 -m "Flatworm 0.1.2" && git push origin v0.1.2   # build + GitHub Release con APK
 ```
 
 - El workflow `Android CI` se dispara en push a `main`/`master`, en PR, en `workflow_dispatch` y en tags `v*`. En los tags, el job `release` (con `permissions: contents: write`) descarga el artefacto y crea/actualiza el Release usando `gh` CLI con `github.token`; no hace falta ningún secreto extra.

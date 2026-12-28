@@ -107,7 +107,7 @@ fun SetupScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
             InstallingPanel(state, vm)
         } else {
             state.install.error?.let { error ->
-                ErrorPanel(message = error, onDismiss = vm::dismissInstallError)
+                ErrorPanel(message = error, log = state.install.log, onDismiss = vm::dismissInstallError)
                 Spacer(Modifier.height(12.dp))
             }
             DistroSection(state, vm)
@@ -427,7 +427,7 @@ private fun DeviceWarning() {
 }
 
 @Composable
-private fun ErrorPanel(message: String, onDismiss: () -> Unit) {
+private fun ErrorPanel(message: String, log: List<String>, onDismiss: () -> Unit) {
     FwPanel(borderColor = Danger.copy(alpha = 0.5f), background = Danger.copy(alpha = 0.07f)) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(Icons.Default.Warning, contentDescription = null, tint = Danger, modifier = Modifier.size(18.dp))
@@ -442,6 +442,16 @@ private fun ErrorPanel(message: String, onDismiss: () -> Unit) {
                     fontSize = 11.5.sp,
                     modifier = Modifier.padding(top = 4.dp),
                 )
+                if (log.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Últimas líneas del log (envíalas si el fallo continúa):",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    InstallLogBox(lines = log)
+                }
             }
             IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                 Icon(Icons.Default.Close, contentDescription = "Cerrar aviso", tint = Muted, modifier = Modifier.size(16.dp))

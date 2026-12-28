@@ -3,6 +3,8 @@
 [![Android CI](https://github.com/sexohub/flatworm/actions/workflows/android.yml/badge.svg)](https://github.com/sexohub/flatworm/actions/workflows/android.yml)
 [![Release](https://img.shields.io/github/v/release/sexohub/flatworm?include_prereleases&label=release)](https://github.com/sexohub/flatworm/releases)
 
+<img src="docs/icon/ic_launcher_512.png" width="96" align="right" alt="Icono de Flatworm">
+
 **Entorno Linux + agentes de código en tu Android, sin root.** Una superficie dedicada inspirada en [Kai Build](https://kai9000.com/docs/features/kai-build): una sola pantalla con tres estados — configurar Linux, elegir proyecto, trabajar en su terminal — sin chat ni historial de conversaciones de por medio.
 
 > Estado: **beta**. El APK se compila con Gradle 8.14.3 / AGP 8.13.2 / Kotlin 2.2.21 y Android SDK 36 (minSdk 26).
