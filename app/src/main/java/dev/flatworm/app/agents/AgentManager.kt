@@ -105,7 +105,7 @@ class AgentManager(
             onLog("$ ${describeCommand(rawCommand)}")
             val command = buildString {
                 append("set -o pipefail; ")
-                if (needsNode(rawCommand)) append(ensureNodeSnippet(distro))
+                if (requiresNode(rawCommand)) append(ensureNodeSnippet(distro))
                 append(rawCommand)
             }
             val result = launcher.execute(
@@ -146,11 +146,20 @@ class AgentManager(
         appendLine("set +e")
         appendLine(". /usr/local/lib/flatworm/probe.sh")
         specs.forEach { spec ->
-            append("fw_probe ")
+            val regex = spec.requiredVersionRegex
+            if (regex != null) {
+                // Subshell keeps the per-agent version requirement from leaking
+                // into the next fw_probe call.
+                append("( FW_VERSION_REGEX=").append(shQuote(regex))
+                append("; FW_VERSION_HINT=").append(shQuote(spec.requiredVersionHint ?: "versión no admitida"))
+                append("; fw_probe ")
+            } else {
+                append("fw_probe ")
+            }
             append(shQuote(spec.id)).append(' ')
             append(shQuote(spec.binary))
             spec.fallbackPaths.forEach { append(' ').append(shQuote(it)) }
-            appendLine()
+            appendLine(if (regex != null) " )" else "")
         }
     }
 
@@ -181,8 +190,6 @@ class AgentManager(
         }
     }
 
-    private fun needsNode(command: String): Boolean = command.trimStart().startsWith("npm ")
-
     private fun ensureNodeSnippet(distro: Distro): String = when (distro) {
         Distro.DEBIAN ->
             "if ! command -v npm >/dev/null 2>&1; then " +
@@ -199,6 +206,15 @@ class AgentManager(
 
     companion object {
         const val PROBE_PREFIX = "FW_PROBE"
+
+        private val NPM_INSTALL = Regex("""(^|[;&|]\s*)npm\s+install\b""")
+
+        /**
+         * True when the command invokes `npm install`, even after a cleanup
+         * prefix (e.g. `rm -f ...; npm install -g @opencode/cli@2`), so the
+         * Node.js guard runs before it on Debian.
+         */
+        fun requiresNode(command: String): Boolean = NPM_INSTALL.containsMatchIn(command)
 
         /**
          * Parses the tab-separated lines printed by `fw_probe`:

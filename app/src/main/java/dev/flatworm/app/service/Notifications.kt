@@ -9,6 +9,7 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import dev.flatworm.app.MainActivity
 import dev.flatworm.app.R
+import dev.flatworm.app.opencode.OpenCodeServerStatus
 
 object Notifications {
     const val CHANNEL_SERVICE = "flatworm_service"
@@ -36,7 +37,11 @@ object Notifications {
         ServicePhase.ERROR -> "Error"
     }
 
-    fun buildServiceNotification(context: Context, status: ServiceStatus): Notification {
+    fun buildServiceNotification(
+        context: Context,
+        status: ServiceStatus,
+        serverStatus: OpenCodeServerStatus? = null,
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             context,
             0,
@@ -52,11 +57,15 @@ object Notifications {
                 .setAction(FlatwormForegroundService.ACTION_CHECK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val appName = context.getString(R.string.app_name)
+        val serverLine = serverStatus?.notificationLine()
+        val contentText = serverLine ?: status.message
+        val bigText = if (serverLine != null) "${status.message}\n$serverLine" else status.message
         return NotificationCompat.Builder(context, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_stat_flatworm)
-            .setContentTitle("Flatworm · ${serviceTitle(status.phase)}")
-            .setContentText(status.message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(status.message))
+            .setContentTitle("$appName · ${serviceTitle(status.phase)}")
+            .setContentText(contentText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

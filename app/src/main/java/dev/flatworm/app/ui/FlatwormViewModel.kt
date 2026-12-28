@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
+import dev.flatworm.app.BuildConfig
 import dev.flatworm.app.agents.AgentCatalog
 import dev.flatworm.app.agents.AgentStatus
 import dev.flatworm.app.core.AppContainer
@@ -72,12 +73,23 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
             selectedAgents = prefs.selectedAgents(),
             openWith = prefs.openWith(),
             bootAutostart = prefs.bootAutostart(),
+            openCodeAutostart = BuildConfig.NIGHTLY && prefs.openCodeServerAutostart(),
             agents = initialAgents,
         )
 
         viewModelScope.launch {
             container.serviceStatus.status.collect { status ->
                 _state.update { it.copy(service = status) }
+            }
+        }
+        viewModelScope.launch {
+            container.openCodeDaemon.status.collect { status ->
+                _state.update { it.copy(openCodeServer = status) }
+            }
+        }
+        viewModelScope.launch {
+            container.openCodeDaemon.pair.collect { pair ->
+                _state.update { it.copy(openCodePair = pair) }
             }
         }
         viewModelScope.launch {
@@ -166,9 +178,15 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** True when either the boot check or (nightly) the OpenCode LAN server needs the FGS. */
+    private fun shouldRunService(): Boolean {
+        val st = _state.value
+        return st.bootAutostart || (BuildConfig.NIGHTLY && st.openCodeAutostart)
+    }
+
     /** Starts the boot service when autostart is enabled; otherwise keeps it stopped. */
     private fun syncServiceStart() {
-        if (_state.value.bootAutostart) {
+        if (shouldRunService()) {
             runCatching {
                 FlatwormForegroundService.start(container.appContext, FlatwormForegroundService.ACTION_START)
             }.onFailure { t ->
@@ -459,7 +477,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 }
                 refreshEnvironmentInfo()
-                if (_state.value.bootAutostart) {
+                if (shouldRunService()) {
                     runCatching {
                         FlatwormForegroundService.start(container.appContext, FlatwormForegroundService.ACTION_CHECK)
                     }
@@ -503,7 +521,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     /** Re-checks the environment, agents, service and battery exemption. */
     fun checkEnvironmentNow() {
         refreshEnvironment(initial = false)
-        if (_state.value.bootAutostart) {
+        if (shouldRunService()) {
             runCatching { FlatwormForegroundService.start(container.appContext, FlatwormForegroundService.ACTION_CHECK) }
         }
     }
@@ -521,9 +539,12 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             installJob?.cancel()
             agentInstallJob?.cancel()
-            // Shells are rooted in the rootfs we are about to delete.
+            // Shells and the OpenCode server are rooted in the rootfs we are about to delete.
             manager.closeAllTabs()
             activeTabByProject.clear()
+            if (BuildConfig.NIGHTLY) {
+                runCatching { container.openCodeDaemon.prepareForRootfsWipe() }
+            }
             val result = runCatching { env.uninstall() }
             result.onSuccess {
                 _state.update { st ->
@@ -840,7 +861,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     fun setBootAutostart(enabled: Boolean) {
         prefs.setBootAutostart(enabled)
         _state.update { it.copy(bootAutostart = enabled) }
-        if (enabled) {
+        if (shouldRunService()) {
             runCatching {
                 FlatwormForegroundService.start(container.appContext, FlatwormForegroundService.ACTION_START)
             }.onFailure { t ->
@@ -850,6 +871,43 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
             FlatwormForegroundService.stop(container.appContext)
             container.serviceStatus.update(ServicePhase.STOPPED, "Arranque automático desactivado")
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Nightly: OpenCode V2 LAN server
+    // ------------------------------------------------------------------
+
+    fun setOpenCodeAutostart(enabled: Boolean) {
+        if (!BuildConfig.NIGHTLY) return
+        prefs.setOpenCodeServerAutostart(enabled)
+        _state.update { it.copy(openCodeAutostart = enabled) }
+        container.openCodeDaemon.onSettingChanged()
+        if (enabled) {
+            // Starting the FGS from the foreground UI is allowed; the manager
+            // starts the holder once Wi-Fi + environment + OpenCode V2 are ready.
+            runCatching {
+                FlatwormForegroundService.start(container.appContext, FlatwormForegroundService.ACTION_START)
+            }.onFailure { t ->
+                _state.update { it.copy(notice = "No se pudo iniciar el servicio: ${t.message ?: t.javaClass.simpleName}") }
+            }
+        } else if (!shouldRunService()) {
+            FlatwormForegroundService.stop(container.appContext)
+            container.serviceStatus.update(ServicePhase.STOPPED, "Arranque automático desactivado")
+        }
+    }
+
+    /** "Detener servidor": turns the opt-in off and kills the holder cleanly. */
+    fun stopOpenCodeServer() {
+        setOpenCodeAutostart(false)
+    }
+
+    fun generateOpenCodePair() {
+        if (!BuildConfig.NIGHTLY) return
+        container.openCodeDaemon.requestPairCode()
+    }
+
+    fun postNotice(message: String) {
+        _state.update { it.copy(notice = message) }
     }
 
     fun startServiceNow() {

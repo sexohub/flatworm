@@ -1,6 +1,8 @@
 package dev.flatworm.app.agents
 
+import dev.flatworm.app.BuildConfig
 import dev.flatworm.app.linux.Distro
+import dev.flatworm.app.opencode.OpenCodeV2
 
 /** Result of a live probe against the real rootfs (never a cached state file). */
 data class AgentStatus(
@@ -35,6 +37,10 @@ data class AgentStatus(
  * the next strategy is tried. That covers vendor scripts lying about exit
  * codes, glibc-only binaries on Alpine and installers that only write to a
  * private bin dir.
+ *
+ * [requiredVersionRegex], when set, makes the live probe reject binaries whose
+ * first `--version` line does not match (e.g. OpenCode V2 nightly refusing a
+ * leftover V1 `opencode-ai` binary).
  */
 data class AgentSpec(
     val id: String,
@@ -47,6 +53,8 @@ data class AgentSpec(
     val alpineInstallers: List<String>,
     /** Whether the agent needs Node.js/npm for at least one installer. */
     val usesNpm: Boolean,
+    val requiredVersionRegex: String? = null,
+    val requiredVersionHint: String? = null,
 ) {
     fun installers(distro: Distro): List<String> = when (distro) {
         Distro.DEBIAN -> debianInstallers
@@ -57,28 +65,15 @@ data class AgentSpec(
 }
 
 object AgentCatalog {
-    val all: List<AgentSpec> = listOf(
-        AgentSpec(
-            id = "opencode",
-            title = "OpenCode",
-            tagline = "Agente de código open source en terminal (TUI).",
-            binary = "opencode",
-            fallbackPaths = listOf(
-                "/root/.opencode/bin/opencode",
-                "/root/.local/bin/opencode",
-                "/usr/local/bin/opencode",
-                "/usr/bin/opencode",
-            ),
-            debianInstallers = listOf(
-                "curl -fsSL https://opencode.ai/install | bash",
-                "npm install -g opencode-ai",
-            ),
-            alpineInstallers = listOf(
-                "npm install -g opencode-ai",
-                "curl -fsSL https://opencode.ai/install | bash",
-            ),
-            usesNpm = true,
-        ),
+    /**
+     * Catalog for the current flavor. The stable channel keeps its historical
+     * OpenCode V1 spec untouched; nightly installs OpenCode V2 (`@opencode/cli`)
+     * on both distros and requires a 2.x answer from the live probe.
+     */
+    val all: List<AgentSpec> = catalog(BuildConfig.NIGHTLY)
+
+    fun catalog(nightly: Boolean): List<AgentSpec> = listOf(
+        openCodeSpec(nightly),
         AgentSpec(
             id = "claude-code",
             title = "Claude Code",
@@ -153,6 +148,51 @@ object AgentCatalog {
             usesNpm = true,
         ),
     )
+
+    private fun openCodeSpec(nightly: Boolean): AgentSpec {
+        val fallbackPaths = listOf(
+            "/root/.opencode/bin/opencode",
+            "/root/.local/bin/opencode",
+            "/usr/local/bin/opencode",
+            "/usr/bin/opencode",
+        )
+        if (!nightly) {
+            return AgentSpec(
+                id = "opencode",
+                title = "OpenCode",
+                tagline = "Agente de código open source en terminal (TUI).",
+                binary = "opencode",
+                fallbackPaths = fallbackPaths,
+                debianInstallers = listOf(
+                    "curl -fsSL https://opencode.ai/install | bash",
+                    "npm install -g opencode-ai",
+                ),
+                alpineInstallers = listOf(
+                    "npm install -g opencode-ai",
+                    "curl -fsSL https://opencode.ai/install | bash",
+                ),
+                usesNpm = true,
+            )
+        }
+
+        // OpenCode V2 ships as @opencode/cli (npm, with musl builds) or via the
+        // v2 install script. Remove V1 leftovers first: /root/.opencode/bin is
+        // first on PATH, so a V1 binary there would shadow a fresh V2 install.
+        val npmV2 = "rm -f /root/.opencode/bin/opencode /root/.local/bin/opencode; npm install -g @opencode/cli@2"
+        val scriptV2 = "rm -f /usr/local/bin/opencode /root/.local/bin/opencode; curl -fsSL https://opencode.ai/v2/install | bash"
+        return AgentSpec(
+            id = "opencode",
+            title = "OpenCode V2",
+            tagline = "OpenCode V2 en terminal, con servidor y emparejamiento en tu Wi-Fi local.",
+            binary = "opencode",
+            fallbackPaths = fallbackPaths,
+            debianInstallers = listOf(npmV2, scriptV2),
+            alpineInstallers = listOf(npmV2, scriptV2),
+            usesNpm = true,
+            requiredVersionRegex = OpenCodeV2.VERSION_REGEX,
+            requiredVersionHint = OpenCodeV2.VERSION_HINT,
+        )
+    }
 
     fun byId(id: String?): AgentSpec? = all.firstOrNull { it.id == id }
 

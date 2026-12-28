@@ -44,6 +44,12 @@ fw_probe() {
     _rc=$?
     _first="$(printf '%s\n' "$_out" | sed -n '1{s/\r$//;p;}' | cut -c1-160 | tr '\t' ' ')"
     if [ "$_rc" -eq 0 ]; then
+        # Optional version gate (e.g. OpenCode V2 nightly rejecting V1).
+        if [ -n "${FW_VERSION_REGEX:-}" ] && ! printf '%s\n' "$_first" | grep -Eq "$FW_VERSION_REGEX"; then
+            _hint="${FW_VERSION_HINT:-versión no admitida}"
+            printf 'FW_PROBE\t%s\tUNUSABLE\t%s\t%s: %s\n' "$_id" "$_path" "$_hint" "$_first"
+            return 0
+        fi
         printf 'FW_PROBE\t%s\tOK\t%s\t%s\n' "$_id" "$_path" "$_first"
     else
         printf 'FW_PROBE\t%s\tUNUSABLE\t%s\trc=%s %s\n' "$_id" "$_path" "$_rc" "$_first"

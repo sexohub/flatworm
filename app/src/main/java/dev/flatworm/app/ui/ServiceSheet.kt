@@ -1,7 +1,5 @@
 package dev.flatworm.app.ui
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,17 +9,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -30,19 +23,20 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.flatworm.app.BuildConfig
 import dev.flatworm.app.service.BatteryHelper
 import dev.flatworm.app.service.ServicePhase
 import dev.flatworm.app.ui.components.FwPanel
+import dev.flatworm.app.ui.components.FwPrimaryButton
+import dev.flatworm.app.ui.components.FwSecondaryButton
 import dev.flatworm.app.ui.components.MonoText
 import dev.flatworm.app.ui.components.StatusDot
 import dev.flatworm.app.ui.components.servicePhaseColor
 import dev.flatworm.app.ui.components.servicePhaseLabel
-import dev.flatworm.app.ui.theme.Border
 import dev.flatworm.app.ui.theme.BorderBright
 import dev.flatworm.app.ui.theme.ConsoleBg
 import dev.flatworm.app.ui.theme.Ink
@@ -161,12 +155,17 @@ private fun ServiceSheetContent(state: FlatwormUiState, vm: FlatwormViewModel) {
             }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PrimaryButton(text = "Comprobar ahora", onClick = vm::checkEnvironmentNow)
-                SecondaryButton(
+                FwPrimaryButton(text = "Comprobar ahora", onClick = vm::checkEnvironmentNow)
+                FwSecondaryButton(
                     text = if (state.service.running) "Detener" else "Iniciar servicio",
                     onClick = if (state.service.running) vm::stopServiceNow else vm::startServiceNow,
                 )
             }
+        }
+
+        // --- Nightly: OpenCode V2 LAN server --------------------------------
+        if (BuildConfig.NIGHTLY) {
+            OpenCodeServerPanel(state, vm)
         }
 
         // --- Battery guide --------------------------------------------------
@@ -191,12 +190,12 @@ private fun ServiceSheetContent(state: FlatwormUiState, vm: FlatwormViewModel) {
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PrimaryButton(
+                FwPrimaryButton(
                     text = "Permitir segundo plano",
                     onClick = { BatteryHelper.requestIgnoreBatteryOptimizations(context) },
                     enabled = state.batteryChecked && !ignoring,
                 )
-                SecondaryButton(
+                FwSecondaryButton(
                     text = "Ajustes de la app",
                     onClick = { BatteryHelper.openAppDetails(context) },
                 )
@@ -220,37 +219,6 @@ private fun ServiceSheetContent(state: FlatwormUiState, vm: FlatwormViewModel) {
                 lineHeight = 18.sp,
             )
         }
-    }
-}
-
-@Composable
-private fun PrimaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Ink,
-            contentColor = ConsoleBg,
-            disabledContainerColor = Surface2,
-            disabledContentColor = Muted,
-        ),
-    ) {
-        Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun SecondaryButton(text: String, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        border = BorderStroke(1.dp, BorderBright),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
-    ) {
-        Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 

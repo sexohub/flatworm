@@ -208,6 +208,61 @@ class ProotLauncher(private val paths: RootfsPaths) {
         }
     }
 
+    /**
+     * Starts a long-lived guest command (the OpenCode service holder) and
+     * returns its proot [Process]. Output is drained on daemon threads so the
+     * child can never block on a full pipe; callers only emit marker lines.
+     */
+    fun startLongRunning(
+        distro: Distro,
+        script: String,
+        workingDirGuest: String = "/root",
+        extraGuestEnv: Map<String, String> = emptyMap(),
+        onLine: (String) -> Unit = {},
+    ): Process {
+        if (!binariesReady()) {
+            throw java.io.IOException("Faltan libproot.so / libproot-loader.so en nativeLibraryDir. Reinstala la app.")
+        }
+        val command = oneShotCommand(
+            distro = distro,
+            script = script,
+            workingDirGuest = workingDirGuest,
+            extraGuestEnv = extraGuestEnv,
+            loginShell = true,
+            term = "dumb",
+        )
+        val process = ProcessBuilder(command.argv)
+            .directory(paths.baseDir)
+            .apply {
+                environment().clear()
+                environment().putAll(command.env)
+            }
+            .start()
+        runCatching { process.outputStream.close() }
+        drainLines(process.inputStream, "fw-holder-out", onLine)
+        drainLines(process.errorStream, "fw-holder-err", onLine)
+        return process
+    }
+
+    private fun drainLines(stream: InputStream, threadName: String, onLine: (String) -> Unit) {
+        Thread(
+            {
+                runCatching {
+                    stream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            onLine(line)
+                        }
+                    }
+                }
+            },
+            threadName,
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     private fun readCapped(stream: InputStream, target: StringBuilder, cap: Int) {
         try {
             stream.bufferedReader(Charsets.UTF_8).use { reader ->

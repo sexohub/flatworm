@@ -3,6 +3,7 @@ package dev.flatworm.app.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import dev.flatworm.app.BuildConfig
 import dev.flatworm.app.FlatwormApp
 
 /**
@@ -25,7 +26,10 @@ class BootReceiver : BroadcastReceiver() {
         val container = app.container
         if (isBoot) container.serviceStatus.recordBoot()
 
-        if (!container.prefs.bootAutostart()) {
+        // Nightly: the OpenCode LAN server opt-in also needs the foreground
+        // service at boot even if the generic boot check was turned off.
+        val wantsOpenCodeServer = BuildConfig.NIGHTLY && container.prefs.openCodeServerAutostart()
+        if (!container.prefs.bootAutostart() && !wantsOpenCodeServer) {
             container.serviceStatus.update(ServicePhase.STOPPED, "Arranque automático desactivado")
             return
         }

@@ -4,6 +4,8 @@ import dev.flatworm.app.agents.AgentStatus
 import dev.flatworm.app.linux.Distro
 import dev.flatworm.app.linux.EnvironmentInfo
 import dev.flatworm.app.linux.InstallStep
+import dev.flatworm.app.opencode.OpenCodePairState
+import dev.flatworm.app.opencode.OpenCodeServerStatus
 import dev.flatworm.app.service.ServiceStatus
 import dev.flatworm.app.terminal.TerminalTabInfo
 
@@ -59,6 +61,10 @@ data class FlatwormUiState(
     val environmentInfo: EnvironmentInfo? = null,
     val service: ServiceStatus = ServiceStatus(),
     val bootAutostart: Boolean = true,
+    /** Nightly only: opt-in OpenCode V2 LAN server. */
+    val openCodeAutostart: Boolean = false,
+    val openCodeServer: OpenCodeServerStatus = OpenCodeServerStatus(),
+    val openCodePair: OpenCodePairState = OpenCodePairState(),
     val batteryIgnoring: Boolean = false,
     val batteryChecked: Boolean = false,
     val showServiceSheet: Boolean = false,

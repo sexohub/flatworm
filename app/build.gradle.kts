@@ -18,6 +18,23 @@ android {
         versionName = "0.1.6"
     }
 
+    // The stable channel keeps the historical applicationId and behaviour.
+    // Nightly installs side by side with its own data/rootfs/prefs/projects and
+    // is the only channel that enables OpenCode V2 + the LAN server.
+    flavorDimensions += "channel"
+    productFlavors {
+        create("stable") {
+            dimension = "channel"
+            buildConfigField("boolean", "NIGHTLY", "false")
+        }
+        create("nightly") {
+            dimension = "channel"
+            applicationIdSuffix = ".nightly"
+            versionNameSuffix = "-nightly"
+            buildConfigField("boolean", "NIGHTLY", "true")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -64,6 +81,23 @@ kotlin {
     }
 }
 
+// Compatibility aliases so the historical verification command still works
+// after adding product flavors: tests and lint cover both channels, and
+// assembleDebug builds both stable and nightly debug APKs.
+tasks.register("testDebugUnitTest") {
+    group = "verification"
+    description = "Runs JVM unit tests for stable and nightly debug variants."
+    dependsOn("testStableDebugUnitTest", "testNightlyDebugUnitTest")
+}
+
+// AGP already provides assembleDebug as the aggregate for every debug flavor.
+
+tasks.register("lintDebug") {
+    group = "verification"
+    description = "Runs lint for stable and nightly debug variants."
+    dependsOn("lintStableDebug", "lintNightlyDebug")
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -81,6 +115,9 @@ dependencies {
     // Rootfs download/extract (tar.gz + tar.xz).
     implementation(libs.commons.compress)
     implementation(libs.xz)
+
+    // QR for the OpenCode pairing link (functional, pure JVM core).
+    implementation(libs.zxing.core)
 
     // Real PTY + VT emulator + terminal view (Apache-2.0), vendored from
     // Termux v0.118.3 in app/libs. The emulator AAR was repacked with

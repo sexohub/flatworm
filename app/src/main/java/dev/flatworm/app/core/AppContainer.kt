@@ -7,6 +7,7 @@ import dev.flatworm.app.linux.ProotLauncher
 import dev.flatworm.app.linux.RootfsDownloader
 import dev.flatworm.app.linux.RootfsInstaller
 import dev.flatworm.app.linux.RootfsPaths
+import dev.flatworm.app.opencode.OpenCodeDaemonManager
 import dev.flatworm.app.projects.ProjectStore
 import dev.flatworm.app.service.ServiceStatusRepository
 import dev.flatworm.app.terminal.TerminalSessionManager
@@ -33,6 +34,7 @@ class AppContainer(context: Context) {
     val projectStore = ProjectStore(paths)
     val terminalManager = TerminalSessionManager(appContext, paths, launcher)
     val serviceStatus = ServiceStatusRepository(appContext)
+    val openCodeDaemon = OpenCodeDaemonManager(appContext, prefs, paths, launcher, environment)
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
