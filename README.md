@@ -1,5 +1,8 @@
 # Flatworm
 
+[![Android CI](https://github.com/sexohub/flatworm/actions/workflows/android.yml/badge.svg)](https://github.com/sexohub/flatworm/actions/workflows/android.yml)
+[![Release](https://img.shields.io/github/v/release/sexohub/flatworm?include_prereleases&label=release)](https://github.com/sexohub/flatworm/releases)
+
 **Entorno Linux + agentes de código en tu Android, sin root.** Una superficie dedicada inspirada en [Kai Build](https://kai9000.com/docs/features/kai-build): una sola pantalla con tres estados — configurar Linux, elegir proyecto, trabajar en su terminal — sin chat ni historial de conversaciones de por medio.
 
 > Estado: **beta**. El APK se compila con Gradle 8.14.3 / AGP 8.13.2 / Kotlin 2.2.21 y Android SDK 36 (minSdk 26).
@@ -90,7 +93,7 @@ Requisitos: JDK 17, Android SDK con `platforms;android-36` y `build-tools;35.0.0
 # → app/build/outputs/apk/debug/app-debug.apk
 ```
 
-En GitHub Actions, `.github/workflows/android.yml` ejecuta tests + `assembleDebug` en cada push/PR, publica el APK como artefacto `flatworm-debug-apk` y, en tags `v*`, lo adjunta a un GitHub Release.
+En GitHub Actions, [`.github/workflows/android.yml`](.github/workflows/android.yml) ejecuta tests + `assembleDebug` en cada push/PR, publica el APK como artefacto `flatworm-debug-apk` y, en tags `v*`, lo adjunta a un [GitHub Release](https://github.com/sexohub/flatworm/releases). Repo: <https://github.com/sexohub/flatworm>.
 
 ### Tests opt-in con imágenes reales
 

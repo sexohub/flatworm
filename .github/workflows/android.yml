@@ -83,6 +83,12 @@ jobs:
       contents: write
 
     steps:
+      # gh release needs git metadata (repo + Notes) in the workspace.
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download debug APK artifact
         uses: actions/download-artifact@v4
         with:
@@ -92,12 +98,14 @@ jobs:
       - name: Publish release with gh CLI
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           ls -la dist
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/app-debug.apk --clobber
+          if gh release view "$GITHUB_REF_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/app-debug.apk --clobber --repo "$REPO"
           else
             gh release create "$GITHUB_REF_NAME" dist/app-debug.apk \
+              --repo "$REPO" \
               --title "Flatworm $GITHUB_REF_NAME" \
               --generate-notes
           fi

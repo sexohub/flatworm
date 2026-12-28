@@ -15,8 +15,8 @@ Flatworm es una app Android (Kotlin + Jetpack Compose) que ejecuta un Linux lige
 
 **Fecha:** 2026-12-27.
 
-- **Repo git local** en `~/Documents/flatworm`, rama `main`, commit inicial `a811219` (`feat: Flatworm 0.1.0 — Linux proot + coding agents on Android`), más el commit que añade este `AGENTS.md`.
-- **Remoto GitHub: pendiente.** En el entorno de desarrollo no había credenciales ni `gh` autenticado, así que el repo `flatworm` aún no existe en GitHub. Pasos exactos en §9.
+- **Repo git local** en `~/Documents/flatworm`, rama `main`. Commits: `a811219` (código inicial 0.1.0), `755ec9a` (`AGENTS.md`), `9f8bdc1` (fix del workflow CI).
+- **Repo GitHub:** <https://github.com/sexohub/flatworm> (público), remoto `origin` configurado, rama `main` y tag `v0.1.0` publicados. El workflow vive en `.github/workflows/android.yml`. Detalles de publicación y de cómo subir cambios en §9.
 - **Última verificación local (en verde):**
   - `./gradlew clean testDebugUnitTest assembleDebug lintDebug` → `BUILD SUCCESSFUL`.
   - **21 tests** JVM: 19 se ejecutan siempre, 2 (`RealRootfsExtractionCheck`) se saltan salvo que se pasen los tarballs por variables de entorno.
@@ -262,25 +262,27 @@ Si algo falla en dispositivo, comprueba en este orden: (a) existen `libproot.so`
 - Editor/navegador de archivos del proyecto (fuera del alcance actual).
 - Explorar `targetSdk` más nuevo solo si se mantiene el soporte de ejecución vía `PROOT_LOADER` (no volver a `targetSdk 28`).
 
-## 9. Publicar en GitHub (pendiente)
+## 9. Repositorio GitHub y publicación
 
-No había credenciales de GitHub en el entorno donde se creó el proyecto. Desde una máquina con acceso:
+- **Repo:** <https://github.com/sexohub/flatworm> (público). `origin` = `https://github.com/sexohub/flatworm.git`; rama por defecto `main`.
+- **Flujo normal de cambios:**
 
 ```bash
 cd ~/Documents/flatworm
-
-# Opción A: gh CLI autenticado
-gh repo create flatworm --public --source . --remote origin --push
-git tag v0.1.0 && git push origin v0.1.0     # lanza el workflow y publica el APK en el Release
-
-# Opción B: remoto manual
-git remote add origin git@github.com:<usuario>/flatworm.git   # o https://github.com/<usuario>/flatworm.git
-git push -u origin main
-git tag v0.1.0 && git push origin v0.1.0
+git switch -c feat/mi-cambio
+# ... editar, ./gradlew clean testDebugUnitTest assembleDebug lintDebug ...
+git add -A && git commit -m "feat: ..."
+git push -u origin feat/mi-cambio        # abre PR si quieres; Actions corre en el PR
+# tras merge a main:
+git switch main && git pull
+git tag -a v0.1.1 -m "Flatworm 0.1.1" && git push origin v0.1.1   # build + GitHub Release con APK
 ```
 
+- El workflow `Android CI` se dispara en push a `main`/`master`, en PR, en `workflow_dispatch` y en tags `v*`. En los tags, el job `release` (con `permissions: contents: write`) descarga el artefacto y crea/actualiza el Release usando `gh` CLI con `github.token`; no hace falta ningún secreto extra.
+- **Notas del workflow:** no usa `android-actions/setup-android` (su v3 fallaba al pedir el paquete `tools`, ya inexistente); instala `platforms;android-36`, `build-tools;35.0.0` y `platform-tools` con el `sdkmanager` preinstalado del runner. Si se cambia `compileSdk`/`buildToolsVersion`, actualiza esa línea.
+- **Autenticación:** no guardes tokens en el repo ni en `git remote` (URL con token). Usa `gh auth login`, un credential helper o `git -c http.https://github.com/.extraheader=...` de forma puntual.
 - No subas `local.properties` (está ignorado; cada máquina/CI usa su SDK).
-- Si el repo es privado, Actions sigue funcionando; el Release necesita `permissions: contents: write` (ya está en el workflow para el job `release`).
+- Si el repo pasa a privado, Actions sigue funcionando; el Release necesita `permissions: contents: write` (ya está en el workflow para el job `release`).
 - Si cambias el nombre del repo/app, actualiza `rootProject.name` en `settings.gradle.kts`, `applicationId`/`namespace`, el `README.md` y este archivo.
 
 ## 10. Registro breve de decisiones (por qué está así)
