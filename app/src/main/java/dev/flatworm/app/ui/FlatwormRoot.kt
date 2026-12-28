@@ -5,21 +5,20 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -31,8 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,13 +40,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.flatworm.app.ui.components.LogoGlyph
-import dev.flatworm.app.ui.components.MonoText
 import dev.flatworm.app.ui.projects.ProjectsScreen
 import dev.flatworm.app.ui.setup.SetupScreen
 import dev.flatworm.app.ui.terminal.TerminalScreen
 import dev.flatworm.app.ui.theme.ConsoleBg
 import dev.flatworm.app.ui.theme.Ink
-import dev.flatworm.app.ui.theme.Muted
+import dev.flatworm.app.ui.theme.Phosphor
+import dev.flatworm.app.ui.theme.Secondary
 import dev.flatworm.app.ui.theme.Surface2
 
 /**
@@ -112,47 +109,36 @@ fun FlatwormRoot(vm: FlatwormViewModel) {
                 snackbarData = data,
                 containerColor = Surface2,
                 contentColor = Ink,
-                actionColor = dev.flatworm.app.ui.theme.Phosphor,
-                shape = RoundedCornerShape(12.dp),
+                actionColor = Phosphor,
+                shape = RoundedCornerShape(10.dp),
             )
         }
 
-        // Global service/battery sheet, reachable from the status pill anywhere.
+        // Global service/battery sheet, reachable from the status line anywhere.
         ServiceSheet(state, vm)
     }
 }
 
 @Composable
 private fun LoadingScreen() {
-    val transition = rememberInfiniteTransition(label = "loading")
-    val pulse by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 700),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse",
-    )
     Column(
         modifier = Modifier.fillMaxSize().background(ConsoleBg),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        LogoGlyph(58.dp)
-        Spacer(Modifier.size(18.dp))
-        MonoText(
-            text = "flatworm",
+        LogoGlyph(56.dp)
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = "Flatworm",
             color = Ink,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
         )
-        Spacer(Modifier.size(8.dp))
-        MonoText(
-            text = "> comprobando entorno Linux…",
-            color = Muted,
-            fontSize = 12.sp,
-            modifier = Modifier.alpha(pulse),
-        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(14.dp), color = Phosphor, strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("Comprobando entorno…", color = Secondary, fontSize = 13.sp)
+        }
     }
 }

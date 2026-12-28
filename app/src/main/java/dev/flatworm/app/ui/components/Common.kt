@@ -1,6 +1,6 @@
 package dev.flatworm.app.ui.components
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +41,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,40 +51,35 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.flatworm.app.R
 import dev.flatworm.app.service.ServicePhase
 import dev.flatworm.app.service.ServiceStatus
 import dev.flatworm.app.ui.theme.Amber
 import dev.flatworm.app.ui.theme.Border
+import dev.flatworm.app.ui.theme.BorderBright
 import dev.flatworm.app.ui.theme.ConsoleBg
 import dev.flatworm.app.ui.theme.Danger
 import dev.flatworm.app.ui.theme.Ink
 import dev.flatworm.app.ui.theme.Info
 import dev.flatworm.app.ui.theme.Muted
 import dev.flatworm.app.ui.theme.Phosphor
+import dev.flatworm.app.ui.theme.Secondary
 import dev.flatworm.app.ui.theme.Surface1
 import dev.flatworm.app.ui.theme.Surface2
 
-/** The ">_" mark used as Flatworm's console logo. */
+/** The real app mark: the user's clay worm tile. */
 @Composable
-fun LogoGlyph(size: Dp = 44.dp) {
-    Box(
+fun LogoGlyph(size: Dp = 40.dp) {
+    Image(
+        painter = painterResource(R.drawable.ic_brand),
+        contentDescription = null,
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.26f))
-            .background(ConsoleBg)
-            .border(1.dp, Phosphor.copy(alpha = 0.55f), RoundedCornerShape(size * 0.26f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = ">_",
-            color = Phosphor,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value * 0.40f).sp,
-        )
-    }
+            .clip(RoundedCornerShape(size * 0.24f)),
+    )
 }
 
+/** Monospace is reserved for technical meta: paths, versions, counts, keys. */
 @Composable
 fun MonoText(
     text: String,
@@ -107,24 +103,26 @@ fun MonoText(
     )
 }
 
+/** Flat card: surface step + hairline, no glow, no colored borders. */
 @Composable
 fun FwPanel(
     modifier: Modifier = Modifier,
     borderColor: Color = Border,
     background: Color = Surface1,
-    contentPadding: PaddingValues = PaddingValues(16.dp),
+    contentPadding: PaddingValues = PaddingValues(20.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = background,
-        border = BorderStroke(1.dp, borderColor),
+        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
     ) {
         Column(modifier = Modifier.padding(contentPadding), content = content)
     }
 }
 
+/** Sentence-case section label; no uppercase, no wide tracking. */
 @Composable
 fun SectionLabel(
     text: String,
@@ -133,43 +131,34 @@ fun SectionLabel(
 ) {
     Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            text = text.uppercase(),
-            color = Muted,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.6.sp,
+            text = text,
+            color = Secondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f),
         )
         trailing?.invoke()
     }
 }
 
+/** Quiet inline tag: plain text in the given color, no pill or border. */
 @Composable
-fun Tag(text: String, color: Color, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(color.copy(alpha = 0.14f))
-            .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    ) {
-        Text(
-            text = text,
-            color = color,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.8.sp,
-        )
-    }
+fun Tag(text: String, color: Color = Muted, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = color,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = modifier,
+    )
 }
 
 @Composable
-fun StatusDot(color: Color, size: Dp = 8.dp, modifier: Modifier = Modifier) {
+fun StatusDot(color: Color, size: Dp = 6.dp, modifier: Modifier = Modifier) {
     Box(modifier = modifier.size(size).clip(CircleShape).background(color))
 }
 
+/** Compact secondary control: 8dp radius, raised neutral, accent only when selected. */
 @Composable
 fun FwChip(
     text: String,
@@ -180,27 +169,23 @@ fun FwChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val accent = if (danger) Danger else Phosphor
-    val background = when {
-        selected -> accent.copy(alpha = 0.16f)
-        else -> Surface2
-    }
-    val borderColor = when {
-        selected -> accent
-        danger -> Danger.copy(alpha = 0.45f)
-        else -> Border
-    }
+    val shape = RoundedCornerShape(8.dp)
     val contentColor = when {
         !enabled -> Muted.copy(alpha = 0.5f)
-        selected -> accent
         danger -> Danger
-        else -> Ink
+        selected -> Ink
+        else -> Ink.copy(alpha = 0.86f)
     }
-    val shape = RoundedCornerShape(50)
+    val borderColor = when {
+        !enabled -> Border
+        danger -> Border
+        selected -> Phosphor.copy(alpha = 0.65f)
+        else -> Border
+    }
     Row(
         modifier = modifier
             .clip(shape)
-            .background(background)
+            .background(Surface2)
             .border(1.dp, borderColor, shape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -208,14 +193,13 @@ fun FwChip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(15.dp))
+            Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(16.dp))
         }
         Text(
             text = text,
             color = contentColor,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
     }
@@ -237,33 +221,35 @@ fun servicePhaseLabel(phase: ServicePhase): String = when (phase) {
     ServicePhase.STOPPED -> "Detenido"
 }
 
+/** Quiet inline status: colored dot + short text. No pill. */
 @Composable
 fun ServicePill(status: ServiceStatus, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val color = servicePhaseColor(status.phase)
-    val shape = RoundedCornerShape(50)
     Row(
         modifier = modifier
-            .clip(shape)
-            .background(Surface2)
-            .border(1.dp, color.copy(alpha = 0.45f), shape)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        StatusDot(color, 7.dp)
+        StatusDot(color, 6.dp)
         Text(
-            text = "Servicio: ${servicePhaseLabel(status.phase)}",
-            color = color,
+            text = when (status.phase) {
+                ServicePhase.ACTIVE -> "Servicio activo"
+                ServicePhase.STARTING -> "Servicio iniciando"
+                ServicePhase.WAITING -> "Servicio en espera"
+                ServicePhase.ERROR -> "Servicio con error"
+                ServicePhase.STOPPED -> "Servicio detenido"
+            },
+            color = Secondary,
             fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
             maxLines = 1,
         )
     }
 }
 
-/** Material3 confirm dialog styled as a console panel. */
 @Composable
 fun FwConfirmDialog(
     title: String,
@@ -278,13 +264,12 @@ fun FwConfirmDialog(
         onDismissRequest = onDismiss,
         containerColor = Surface1,
         titleContentColor = Ink,
-        textContentColor = Muted,
-        shape = RoundedCornerShape(18.dp),
+        textContentColor = Secondary,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = title,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 fontSize = 17.sp,
                 color = Ink,
             )
@@ -294,7 +279,7 @@ fun FwConfirmDialog(
                 text = message,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
-                color = Muted,
+                color = Secondary,
             )
         },
         confirmButton = {
@@ -302,14 +287,14 @@ fun FwConfirmDialog(
                 Text(
                     text = confirmLabel,
                     color = if (destructive) Danger else Phosphor,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         },
         dismissButton = if (dismissLabel != null) {
             {
                 TextButton(onClick = onDismiss) {
-                    Text(dismissLabel, color = Muted)
+                    Text(dismissLabel, color = Secondary)
                 }
             }
         } else {
@@ -318,10 +303,6 @@ fun FwConfirmDialog(
     )
 }
 
-/**
- * Dialog with one text field and live validation. Used for creating and
- * renaming projects; invalid names never reach the file system.
- */
 @Composable
 fun FwTextInputDialog(
     title: String,
@@ -335,8 +316,6 @@ fun FwTextInputDialog(
     var value by rememberSaveable(initialValue) { mutableStateOf(initialValue) }
     var touched by rememberSaveable(initialValue) { mutableStateOf(false) }
     val error = validate(value)
-    // For a fresh name, stay quiet until the user types something (or a rename
-    // starts from a non-empty value and gets cleared).
     val shownError: String? = if (error != null && (touched || value.isNotEmpty() || initialValue.isNotEmpty())) error else null
     val focusRequester = remember { FocusRequester() }
 
@@ -348,13 +327,12 @@ fun FwTextInputDialog(
         onDismissRequest = onDismiss,
         containerColor = Surface1,
         titleContentColor = Ink,
-        textContentColor = Muted,
-        shape = RoundedCornerShape(18.dp),
+        textContentColor = Secondary,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = title,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 fontSize = 17.sp,
                 color = Ink,
             )
@@ -371,15 +349,15 @@ fun FwTextInputDialog(
                     label = { Text(label, fontSize = 12.sp) },
                     singleLine = true,
                     isError = shownError != null,
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = Ink),
+                    textStyle = TextStyle(fontSize = 14.sp, color = Ink),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { if (error == null) onConfirm(value.trim()) }),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Phosphor,
-                        unfocusedBorderColor = Border,
+                        unfocusedBorderColor = BorderBright,
                         cursorColor = Phosphor,
-                        focusedLabelColor = Phosphor,
+                        focusedLabelColor = Secondary,
                         unfocusedLabelColor = Muted,
                         focusedContainerColor = ConsoleBg,
                         unfocusedContainerColor = ConsoleBg,
@@ -392,9 +370,9 @@ fun FwTextInputDialog(
                     Text(text = shownError, color = Danger, fontSize = 12.sp)
                 } else if (initialValue.isNotEmpty()) {
                     Text(
-                        text = "Se cerrarán las sesiones abiertas de este proyecto.",
+                        text = "Se cerrarán las sesiones abiertas de este proyecto",
                         color = Muted,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                     )
                 }
             }
@@ -407,13 +385,13 @@ fun FwTextInputDialog(
                 Text(
                     text = confirmLabel,
                     color = if (error == null) Phosphor else Muted.copy(alpha = 0.5f),
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = Muted)
+                Text("Cancelar", color = Secondary)
             }
         },
     )
@@ -429,14 +407,13 @@ fun HorizontalRule(color: Color = Border) {
     )
 }
 
-/** Small inline row used on cards: icon/label on the left, value on the right. */
 @Composable
 fun InfoLine(label: String, value: String, valueColor: Color = Ink) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = label, color = Muted, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+        Text(text = label, color = Secondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
         Text(
             text = value,

@@ -90,11 +90,13 @@ import dev.flatworm.app.ui.components.MonoText
 import dev.flatworm.app.ui.components.StatusDot
 import dev.flatworm.app.ui.theme.Amber
 import dev.flatworm.app.ui.theme.Border
+import dev.flatworm.app.ui.theme.BorderBright
 import dev.flatworm.app.ui.theme.ConsoleBg
 import dev.flatworm.app.ui.theme.Ink
 import dev.flatworm.app.ui.theme.Muted
 import dev.flatworm.app.ui.theme.Phosphor
 import dev.flatworm.app.ui.theme.PhosphorDim
+import dev.flatworm.app.ui.theme.Secondary
 import dev.flatworm.app.ui.theme.Surface1
 import dev.flatworm.app.ui.theme.Surface2
 import kotlinx.coroutines.delay
@@ -110,7 +112,7 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
-    val project = (state.screen as? Screen.Terminal)?.project ?: return
+    if (state.screen !is Screen.Terminal) return
     val tabs = state.activeProjectTabs
     val activeTab = state.activeTab
     val context = LocalContext.current
@@ -322,7 +324,7 @@ private fun TerminalSessionBar(
                 Icon(
                     Icons.Default.Add,
                     contentDescription = "Nueva pestaña",
-                    tint = Phosphor,
+                    tint = Ink,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -332,8 +334,7 @@ private fun TerminalSessionBar(
                 containerColor = Surface2,
             ) {
                 DropdownMenuItem(
-                    text = { Text("Nueva terminal (shell)", color = Ink, fontSize = 13.sp) },
-                    leadingIcon = { MonoText(">_", color = Phosphor, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                    text = { Text("Nueva terminal (shell)", color = Ink, fontSize = 14.sp) },
                     onClick = {
                         menuOpen = false
                         onNewShell()
@@ -342,12 +343,11 @@ private fun TerminalSessionBar(
                 if (installedAgents.isNotEmpty()) {
                     HorizontalDivider(color = Border)
                     Text(
-                        text = "ABRIR AGENTE",
-                        color = Muted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.5.sp,
-                        letterSpacing = 1.2.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        text = "Agentes",
+                        color = Secondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                     installedAgents.forEach { spec ->
                         val status = state.agents[spec.id]
@@ -391,13 +391,13 @@ private fun SessionChip(
     onSelect: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(50)
+    val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier
             .height(32.dp)
             .clip(shape)
-            .background(if (selected) Phosphor.copy(alpha = 0.10f) else Color.Transparent)
-            .border(1.dp, if (selected) Phosphor.copy(alpha = 0.65f) else Border, shape),
+            .background(if (selected) Surface2 else Color.Transparent)
+            .border(1.dp, if (selected) BorderBright else Color.Transparent, shape),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -409,19 +409,18 @@ private fun SessionChip(
         ) {
             StatusDot(
                 color = when {
-                    tab.exited -> Muted.copy(alpha = 0.55f)
+                    tab.exited -> Muted.copy(alpha = 0.5f)
                     tab.kind is TerminalTabKind.Shell -> Phosphor
                     else -> PhosphorDim
                 },
-                size = 7.dp,
+                size = 6.dp,
             )
             Spacer(Modifier.width(6.dp))
             Text(
                 text = label,
-                color = if (selected) Ink else Muted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.5.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) Ink else Secondary,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
             )
         }
@@ -435,7 +434,7 @@ private fun SessionChip(
             Icon(
                 Icons.Default.Close,
                 contentDescription = "Cerrar ${tab.title}",
-                tint = if (selected) Ink.copy(alpha = 0.85f) else Muted,
+                tint = if (selected) Secondary else Muted,
                 modifier = Modifier.size(14.dp),
             )
         }
@@ -456,17 +455,17 @@ private fun ExitedSessionBanner(modifier: Modifier = Modifier, onClose: () -> Un
         ) {
             StatusDot(Amber, 7.dp)
             Spacer(Modifier.width(8.dp))
-            MonoText(
-                text = "Sesión finalizada · usa + para abrir otra terminal",
-                color = Muted,
-                fontSize = 11.5.sp,
+            Text(
+                text = "Sesión finalizada; usa + para abrir otra terminal",
+                color = Secondary,
+                fontSize = 13.sp,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = "Cerrar",
-                color = Phosphor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
+                color = Ink,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClose).padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
@@ -535,7 +534,7 @@ private fun KeyDivider() {
             .padding(horizontal = 1.dp)
             .width(1.dp)
             .height(18.dp)
-            .background(Border),
+            .background(BorderBright),
     )
 }
 
@@ -552,25 +551,24 @@ private fun KeyCap(
 ) {
     val background = when {
         primary && enabled -> Phosphor
-        primary -> Phosphor.copy(alpha = 0.30f)
-        active -> Phosphor.copy(alpha = 0.20f)
+        primary -> Surface2
         else -> Surface2
     }
     val foreground = when {
-        primary && enabled -> ConsoleBg
-        primary -> Muted
+        primary && enabled -> Color(0xFF07130B)
+        primary -> Muted.copy(alpha = 0.5f)
+        !enabled -> Muted.copy(alpha = 0.4f)
         active -> Phosphor
-        enabled -> Ink
-        else -> Muted.copy(alpha = 0.45f)
+        else -> Ink.copy(alpha = 0.92f)
     }
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = Modifier
             .height(34.dp)
             .widthIn(min = minWidth)
             .clip(shape)
             .background(background)
-            .border(1.dp, if (active) Phosphor else Border, shape)
+            .border(1.dp, if (active) Phosphor.copy(alpha = 0.65f) else Border, shape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
@@ -583,7 +581,7 @@ private fun KeyCap(
                 color = foreground,
                 fontFamily = FontFamily.Monospace,
                 fontSize = if (primary) 17.sp else 12.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
             )
         }
@@ -610,15 +608,15 @@ private fun LineInputBar(
                 onValueChange = onValueChange,
                 enabled = enabled,
                 modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                placeholder = { Text("Escribe una línea y envíala (modo línea)…", fontSize = 12.5.sp, color = Muted) },
+                placeholder = { Text("Escribe una línea y pulsa enviar", fontSize = 13.sp, color = Muted) },
                 singleLine = true,
-                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = Ink),
+                textStyle = TextStyle(fontSize = 14.sp, color = Ink),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { onSubmit() }),
                 shape = RoundedCornerShape(10.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Phosphor,
-                    unfocusedBorderColor = Border,
+                    unfocusedBorderColor = BorderBright,
                     disabledBorderColor = Border,
                     cursorColor = Phosphor,
                     focusedContainerColor = ConsoleBg,
@@ -633,15 +631,15 @@ private fun LineInputBar(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (enabled) Phosphor else Border)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (enabled) Phosphor else Surface2)
                     .clickable(enabled = enabled, onClick = onSubmit),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.Send,
                     contentDescription = "Enviar línea",
-                    tint = if (enabled) ConsoleBg else Muted,
+                    tint = if (enabled) Color(0xFF07130B) else Muted,
                     modifier = Modifier.size(18.dp),
                 )
             }

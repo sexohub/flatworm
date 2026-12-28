@@ -180,7 +180,7 @@ fun TerminalPane(
                 TerminalView(context, null).apply {
                     setTerminalViewClient(client)
                     client.bind(this)
-                    setBackgroundColor(android.graphics.Color.parseColor("#070B09"))
+                    setBackgroundColor(android.graphics.Color.parseColor("#0B0D14"))
                     isFocusable = true
                     isFocusableInTouchMode = true
                     attachSession(session)

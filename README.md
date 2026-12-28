@@ -75,6 +75,7 @@ flatworm/
 │       │       └── util/                FileOps (borrado sin seguir symlinks), ShellText
 │       └── test/java/dev/flatworm/app/  tests JVM (reglas, ABI, tar, claves, probe, rootfs real opt-in)
 ├── docs/ARQUITECTURA.md
+├── .opencode/skills/unslop/             skill de diseño para la GUI (CC BY 4.0, no va en el APK)
 ├── scripts/fetch-proot.sh               descarga y verifica los binarios de proot (SHA-256 fijado)
 ├── gradle/libs.versions.toml
 ├── THIRD_PARTY_NOTICES.md
@@ -148,6 +149,8 @@ No se pide acceso a almacenamiento externo: los proyectos viven en el directorio
 - El APK incluye binarios nativos para `arm64-v8a`, `armeabi-v7a`, `x86_64` y `x86`. Debian no tiene imagen `i386` en el índice LXC usado: en `x86` solo Alpine.
 - Tras un *force-stop* manual, Android no entrega `BOOT_COMPLETED` hasta que se abre la app otra vez.
 
-## Licencia
+## Créditos y licencia
 
-Código original de Flatworm: MIT (ver `LICENSE`). Los binarios y librerías de terceros conservan sus licencias (ver `THIRD_PARTY_NOTICES.md`); en particular proot es GPL y se distribuye como ejecutable separado dentro del APK.
+- **Icono:** imagen del gusano de plastilina aportada por el usuario del proyecto.
+- **Diseño de la interfaz:** rediseño hecho con la skill [**unslop**](https://github.com/heydamir/unslop) de Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), licencia CC BY 4.0. La skill vive en `.opencode/skills/unslop/` (solo para desarrollar la GUI; no se empaqueta en el APK).
+- Código original de Flatworm: MIT (ver `LICENSE`). Los binarios y librerías de terceros conservan sus licencias (ver `THIRD_PARTY_NOTICES.md`); en particular proot es GPL y se distribuye como ejecutable separado dentro del APK.

@@ -50,3 +50,15 @@ default 4 KB alignment for armeabi-v7a/x86) so the 64-bit libraries are
 - Coding agents (OpenCode, Claude Code, Antigravity CLI, Grok CLI, Codex CLI):
   installed on demand from their official distribution channels and subject to
   their own licenses and terms.
+
+
+## Development-only tools (not bundled in the APK)
+
+### unslop skill
+
+- Files: `.opencode/skills/unslop/` (instructions, references and helper scripts
+  for AI coding agents; used to redesign the app's GUI).
+- Author: Damir Sokolovsky ([@heydamir](https://x.com/heydamir)),
+  <https://github.com/heydamir/unslop>.
+- License: CC BY 4.0 (see `.opencode/skills/unslop/LICENSE`). Kept with its
+  attribution notice as the license requires.
