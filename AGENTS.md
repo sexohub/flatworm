@@ -15,8 +15,9 @@ Flatworm es una app Android (Kotlin + Jetpack Compose) que ejecuta un Linux lige
 
 **Fecha:** 2026-12-27.
 
-- **Repo git local** en `~/Documents/flatworm`, rama `main`. Commits: `a811219` (código inicial 0.1.0), `755ec9a` (`AGENTS.md`), `9f8bdc1` (fix del workflow CI).
+- **Repo git local** en `~/Documents/flatworm`, rama `main`. Commits: `a811219` (código inicial 0.1.0), `755ec9a` (`AGENTS.md`), `9f8bdc1` y `8ab4100` (workflow CI + release).
 - **Repo GitHub:** <https://github.com/sexohub/flatworm> (público), remoto `origin` configurado, rama `main` y tag `v0.1.0` publicados. El workflow vive en `.github/workflows/android.yml`. Detalles de publicación y de cómo subir cambios en §9.
+- **CI y release:** `Android CI` en verde en `main` (run 52195879608) y en el tag `v0.1.0` (run 52195882750). Release publicado con el APK debug (12,8 MB): <https://github.com/sexohub/flatworm/releases/tag/v0.1.0> (`app-debug.apk`, descargable sin autenticación). El job `release` hace checkout, descarga el artefacto y usa `gh release create/upload` con `GITHUB_TOKEN`.
 - **Última verificación local (en verde):**
   - `./gradlew clean testDebugUnitTest assembleDebug lintDebug` → `BUILD SUCCESSFUL`.
   - **21 tests** JVM: 19 se ejecutan siempre, 2 (`RealRootfsExtractionCheck`) se saltan salvo que se pasen los tarballs por variables de entorno.
