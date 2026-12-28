@@ -1,0 +1,103 @@
+name: Nightly
+
+on:
+  schedule:
+    # Daily at 03:00 UTC; scheduled workflows run from the default branch.
+    - cron: "0 3 * * *"
+  push:
+    branches: [nightly]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    name: Tests + Nightly APK + Prerelease
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          "$SDKMANAGER" --version
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;35.0.0" "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests (stable + nightly)
+        run: ./gradlew testStableDebugUnitTest testNightlyDebugUnitTest --stacktrace
+
+      - name: Lint nightly
+        run: ./gradlew lintNightlyDebug --stacktrace
+
+      - name: Build nightly debug APK
+        run: ./gradlew assembleNightlyDebug --stacktrace
+
+      - name: Stage nightly APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/nightly/debug/app-nightly-debug.apk dist/app-nightly-debug.apk
+          cp app/build/outputs/apk/nightly/debug/output-metadata.json dist/output-metadata.json
+
+      - name: Upload nightly APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: flatworm-nightly-apk
+          path: |
+            dist/app-nightly-debug.apk
+            dist/output-metadata.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-test-reports
+          path: |
+            app/build/reports/tests/testStableDebugUnitTest/
+            app/build/reports/tests/testNightlyDebugUnitTest/
+            app/build/test-results/testStableDebugUnitTest/
+            app/build/test-results/testNightlyDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Publish nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          TAG="nightly-$(date -u +%Y%m%d)"
+          echo "Nightly tag: $TAG"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/app-nightly-debug.apk --clobber --repo "$REPO"
+          else
+            gh release create "$TAG" dist/app-nightly-debug.apk \
+              --repo "$REPO" \
+              --target "$GITHUB_SHA" \
+              --title "Flatworm Nightly $TAG" \
+              --prerelease \
+              --generate-notes
+          fi

@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    name: Tests + Debug APK
+    name: Tests + Stable Debug APK
     runs-on: ubuntu-latest
 
     steps:
@@ -47,19 +47,28 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+      - name: Unit tests (stable + nightly)
+        run: ./gradlew testStableDebugUnitTest testNightlyDebugUnitTest --stacktrace
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Lint stable
+        run: ./gradlew lintStableDebug --stacktrace
 
-      - name: Upload debug APK
+      - name: Build stable debug APK
+        run: ./gradlew assembleStableDebug --stacktrace
+
+      - name: Stage stable APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/stable/debug/app-stable-debug.apk dist/app-debug.apk
+          cp app/build/outputs/apk/stable/debug/output-metadata.json dist/output-metadata.json
+
+      - name: Upload stable debug APK
         uses: actions/upload-artifact@v4
         with:
           name: flatworm-debug-apk
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/output-metadata.json
+            dist/app-debug.apk
+            dist/output-metadata.json
           if-no-files-found: error
           retention-days: 30
 
@@ -69,13 +78,15 @@ jobs:
         with:
           name: test-reports
           path: |
-            app/build/reports/tests/testDebugUnitTest/
-            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testStableDebugUnitTest/
+            app/build/reports/tests/testNightlyDebugUnitTest/
+            app/build/test-results/testStableDebugUnitTest/
+            app/build/test-results/testNightlyDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 14
 
   release:
-    name: Attach APK to GitHub Release
+    name: Attach stable APK to GitHub Release
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -89,7 +100,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download debug APK artifact
+      - name: Download stable debug APK artifact
         uses: actions/download-artifact@v4
         with:
           name: flatworm-debug-apk
