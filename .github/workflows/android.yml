@@ -24,18 +24,25 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK packages
+      # GitHub-hosted runners ship an Android SDK with a recent sdkmanager in
+      # $ANDROID_HOME/cmdline-tools/latest. We install only the packages this
+      # project needs instead of relying on android-actions/setup-android
+      # (its v3 started failing because the legacy "tools" package is gone).
+      - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install "platforms;android-36" "build-tools;35.0.0" "platform-tools" >/dev/null
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          "$SDKMANAGER" --version
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;35.0.0" "platform-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -82,8 +89,15 @@ jobs:
           name: flatworm-debug-apk
           path: dist
 
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/app-debug.apk
-          generate_release_notes: true
+      - name: Publish release with gh CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/app-debug.apk --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/app-debug.apk \
+              --title "Flatworm $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
