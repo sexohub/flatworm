@@ -1,6 +1,7 @@
 package dev.flatworm.app.terminal
 
 import android.util.Log
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.compose.runtime.Composable
@@ -25,22 +26,47 @@ import kotlin.math.roundToInt
  */
 class TerminalViewClientImpl(
     private val modifiers: TerminalModifiers,
+    initialFontSizeSp: Int = DEFAULT_FONT_SIZE_SP,
 ) : TerminalViewClient {
 
     var onTap: ((TerminalView) -> Unit)? = null
-    var fontSizeSp: Int = 13
+    var onFontSizeChange: ((Int) -> Unit)? = null
+
+    /** Desired size in sp; converted to pixels in [applyTextSize]. */
+    var fontSizeSp: Int = initialFontSizeSp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
         private set
 
     private var viewRef: WeakReference<TerminalView>? = null
 
     fun bind(view: TerminalView) {
         viewRef = WeakReference(view)
+        applyTextSize(view)
+    }
+
+    /**
+     * Termux's TerminalRenderer passes this value straight to
+     * Paint.setTextSize() (raw pixels), even though TerminalView's javadoc says
+     * "density-independent pixels". Passing sp directly produced a 13px font
+     * (~4.7sp on a 2.75x phone): unreadable text and 80+ columns that tricked
+     * OpenCode into its wide desktop layout. Convert sp -> px explicitly.
+     */
+    private fun applyTextSize(view: TerminalView) {
+        val px = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            fontSizeSp.toFloat(),
+            view.resources.displayMetrics,
+        ).roundToInt()
+        view.setTextSize(px.coerceAtLeast(8))
     }
 
     override fun onScale(scale: Float): Float {
         val view = viewRef?.get() ?: return 1f
-        fontSizeSp = (fontSizeSp * scale).roundToInt().coerceIn(9, 22)
-        view.setTextSize(fontSizeSp)
+        val next = (fontSizeSp * scale).roundToInt().coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
+        if (next != fontSizeSp) {
+            fontSizeSp = next
+            applyTextSize(view)
+            onFontSizeChange?.invoke(next)
+        }
         return 1f
     }
 
@@ -111,6 +137,12 @@ class TerminalViewClientImpl(
     override fun logStackTrace(tag: String, e: Exception) {
         Log.e(tag, "stacktrace", e)
     }
+
+    companion object {
+        const val DEFAULT_FONT_SIZE_SP = 13
+        const val MIN_FONT_SIZE_SP = 9
+        const val MAX_FONT_SIZE_SP = 22
+    }
 }
 
 /**
@@ -127,14 +159,20 @@ fun TerminalPane(
     onAttach: (TerminalView) -> Unit,
     onDetach: (TerminalView) -> Unit,
     modifier: Modifier = Modifier,
+    initialFontSizeSp: Int = TerminalViewClientImpl.DEFAULT_FONT_SIZE_SP,
+    onFontSizeChange: (Int) -> Unit = {},
 ) {
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnAttach by rememberUpdatedState(onAttach)
     val currentOnDetach by rememberUpdatedState(onDetach)
+    val currentOnFontSizeChange by rememberUpdatedState(onFontSizeChange)
 
     key(tabId) {
         val client = remember(tabId) {
-            TerminalViewClientImpl(modifiers).also { it.onTap = { view -> currentOnTap(view) } }
+            TerminalViewClientImpl(modifiers, initialFontSizeSp).also { instance ->
+                instance.onTap = { view -> currentOnTap(view) }
+                instance.onFontSizeChange = { sizeSp -> currentOnFontSizeChange(sizeSp) }
+            }
         }
         AndroidView(
             modifier = modifier,
@@ -142,7 +180,6 @@ fun TerminalPane(
                 TerminalView(context, null).apply {
                     setTerminalViewClient(client)
                     client.bind(this)
-                    setTextSize(client.fontSizeSp)
                     setBackgroundColor(android.graphics.Color.parseColor("#070B09"))
                     isFocusable = true
                     isFocusableInTouchMode = true

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.DropdownMenu
@@ -51,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -79,6 +81,7 @@ import dev.flatworm.app.terminal.TerminalModifiers
 import dev.flatworm.app.terminal.TerminalPane
 import dev.flatworm.app.terminal.TerminalTabInfo
 import dev.flatworm.app.terminal.TerminalTabKind
+import dev.flatworm.app.terminal.TerminalViewClientImpl
 import dev.flatworm.app.ui.FlatwormUiState
 import dev.flatworm.app.ui.FlatwormViewModel
 import dev.flatworm.app.ui.Screen
@@ -98,8 +101,9 @@ import kotlinx.coroutines.delay
 
 /**
  * State 3: full-screen terminal for one project. Clean console look:
- * compact header, session tabs, the real PTY grid, an extra-key row and an
- * optional line-input mode for long prompts.
+ * single compact session bar (back, session chips, new-tab menu) like Kai
+ * Build, the real PTY grid with a readable sp-based font, an extra-key row
+ * and an optional line-input mode for long prompts.
  *
  * Navigation back returns to Projects and leaves every tab running. Closing a
  * tab with a live process asks first and terminates it deliberately.
@@ -115,6 +119,8 @@ fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
 
     val modifiers = remember { TerminalModifiers() }
     var lineMode by rememberSaveable { mutableStateOf(false) }
+    // Terminal font size in sp (converted to px inside TerminalViewClientImpl).
+    var terminalFontSp by rememberSaveable { mutableIntStateOf(TerminalViewClientImpl.DEFAULT_FONT_SIZE_SP) }
     var lineText by remember(activeTab?.id) { mutableStateOf("") }
     var termView by remember { mutableStateOf<TerminalView?>(null) }
     val focusRequester = remember { FocusRequester() }
@@ -156,22 +162,16 @@ fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        TerminalHeader(
-            project = project,
+        TerminalSessionBar(
             state = state,
+            tabs = tabs,
+            activeTabId = activeTab?.id,
             onBack = vm::leaveTerminal,
+            onSelect = vm::selectTab,
+            onClose = vm::requestCloseTab,
             onNewShell = { vm.newTab(null) },
             onNewAgent = { agentId -> vm.newTab(agentId) },
         )
-
-        if (tabs.isNotEmpty()) {
-            TabStrip(
-                tabs = tabs,
-                activeTabId = activeTab?.id,
-                onSelect = vm::selectTab,
-                onClose = vm::requestCloseTab,
-            )
-        }
 
         Box(
             modifier = Modifier
@@ -204,6 +204,8 @@ fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
                             vm.detachTerminalView(activeTab.id, view)
                         },
                         modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 2.dp),
+                        initialFontSizeSp = terminalFontSp,
+                        onFontSizeChange = { terminalFontSp = it },
                     )
                 }
                 if (activeTab.exited) {
@@ -263,44 +265,66 @@ fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
 }
 
 @Composable
-private fun TerminalHeader(
-    project: String,
+private fun TerminalSessionBar(
     state: FlatwormUiState,
+    tabs: List<TerminalTabInfo>,
+    activeTabId: String?,
     onBack: () -> Unit,
+    onSelect: (String) -> Unit,
+    onClose: (String) -> Unit,
     onNewShell: () -> Unit,
     onNewAgent: (String) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val installedAgents = AgentCatalog.all.filter { state.agents[it.id]?.installed == true }
+    val listState = rememberLazyListState()
+    val activeIndex = tabs.indexOfFirst { it.id == activeTabId }
+    LaunchedEffect(activeIndex, tabs.size) {
+        if (activeIndex >= 0) runCatching { listState.animateScrollToItem(activeIndex) }
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(46.dp)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver a proyectos", tint = Ink)
+        IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Volver a proyectos",
+                tint = Ink,
+                modifier = Modifier.size(22.dp),
+            )
         }
-        Column(modifier = Modifier.weight(1f)) {
-            MonoText(
-                text = project,
-                color = Ink,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
-            MonoText(
-                text = "/root/projects/$project",
-                color = Muted,
-                fontSize = 10.sp,
-                maxLines = 1,
-            )
+        LazyRow(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items(tabs, key = { it.id }) { tab ->
+                val sameKind = tabs.count { it.kind == tab.kind }
+                val label = if (sameKind > 1) "${tab.title} ${tab.number}" else tab.title
+                SessionChip(
+                    tab = tab,
+                    label = label,
+                    selected = tab.id == activeTabId,
+                    onSelect = { onSelect(tab.id) },
+                    onClose = { onClose(tab.id) },
+                )
+            }
         }
         Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Default.Add, contentDescription = "Nueva pestaña", tint = Phosphor)
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = "Nueva pestaña",
+                    tint = Phosphor,
+                    modifier = Modifier.size(22.dp),
+                )
             }
             DropdownMenu(
                 expanded = menuOpen,
@@ -358,104 +382,63 @@ private fun TerminalHeader(
     }
 }
 
+/** Rounded session chip: dot + label + close, in the style of Kai Build's bar. */
 @Composable
-private fun TabStrip(
-    tabs: List<TerminalTabInfo>,
-    activeTabId: String?,
-    onSelect: (String) -> Unit,
-    onClose: (String) -> Unit,
-) {
-    val listState = rememberLazyListState()
-    val activeIndex = tabs.indexOfFirst { it.id == activeTabId }
-    LaunchedEffect(activeIndex, tabs.size) {
-        if (activeIndex >= 0) {
-            runCatching { listState.animateScrollToItem(activeIndex) }
-        }
-    }
-    Surface(color = Color.Transparent) {
-        LazyRow(
-            state = listState,
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items(tabs, key = { it.id }) { tab ->
-                val sameKind = tabs.count { it.kind == tab.kind }
-                val label = if (sameKind > 1) "${tab.title} ${tab.number}" else tab.title
-                TabChip(
-                    tab = tab,
-                    label = label,
-                    selected = tab.id == activeTabId,
-                    onSelect = { onSelect(tab.id) },
-                    onClose = { onClose(tab.id) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TabChip(
+private fun SessionChip(
     tab: TerminalTabInfo,
     label: String,
     selected: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
-    Column(
+    val shape = RoundedCornerShape(50)
+    Row(
         modifier = Modifier
+            .height(32.dp)
             .clip(shape)
-            .background(if (selected) Surface2 else Surface1)
-            .border(1.dp, if (selected) Phosphor.copy(alpha = 0.45f) else Border, shape),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .background(if (selected) Phosphor.copy(alpha = 0.10f) else Color.Transparent)
+            .border(1.dp, if (selected) Phosphor.copy(alpha = 0.65f) else Border, shape),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
+            modifier = Modifier
+                .clickable(onClick = onSelect)
+                .padding(start = 10.dp, end = 2.dp)
+                .height(32.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.clickable(onClick = onSelect).padding(start = 10.dp, top = 7.dp, bottom = 7.dp, end = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StatusDot(
-                    color = when {
-                        tab.exited -> Muted.copy(alpha = 0.55f)
-                        tab.kind is TerminalTabKind.Shell -> Phosphor
-                        else -> PhosphorDim
-                    },
-                    size = 6.dp,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = label,
-                    color = if (selected) Ink else Muted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Default.Close,
-                    contentDescription = "Cerrar ${tab.title}",
-                    tint = if (selected) Ink.copy(alpha = 0.8f) else Muted,
-                    modifier = Modifier.size(13.dp),
-                )
-            }
+            StatusDot(
+                color = when {
+                    tab.exited -> Muted.copy(alpha = 0.55f)
+                    tab.kind is TerminalTabKind.Shell -> Phosphor
+                    else -> PhosphorDim
+                },
+                size = 7.dp,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                color = if (selected) Ink else Muted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+            )
         }
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(if (selected) Phosphor else Color.Transparent),
-        )
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Cerrar ${tab.title}",
+                tint = if (selected) Ink.copy(alpha = 0.85f) else Muted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
     }
 }
 
@@ -502,9 +485,11 @@ private fun TerminalKeyRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Order ranked like Kai Build: Ctrl, Esc, Tab and the four arrows
+            // first; Alt trails. Enter and the input-mode key stay pinned right.
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -512,32 +497,46 @@ private fun TerminalKeyRow(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                KeyCap(label = "Ctrl", active = modifiers.ctrl, enabled = enabled, onClick = modifiers::toggleCtrl)
-                KeyCap(label = "Alt", active = modifiers.alt, enabled = enabled, onClick = modifiers::toggleAlt)
-                KeyCap(label = "Esc", enabled = enabled, onClick = { onKey(SpecialKey.ESC) })
-                KeyCap(label = "Tab", enabled = enabled, onClick = { onKey(SpecialKey.TAB) })
+                KeyCap(label = "ctrl", active = modifiers.ctrl, enabled = enabled, onClick = modifiers::toggleCtrl)
+                KeyCap(label = "esc", enabled = enabled, onClick = { onKey(SpecialKey.ESC) })
+                KeyCap(label = "tab", enabled = enabled, onClick = { onKey(SpecialKey.TAB) })
+                KeyDivider()
                 KeyCap(icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Izquierda", enabled = enabled, onClick = { onKey(SpecialKey.LEFT) })
                 KeyCap(icon = Icons.Default.KeyboardArrowDown, contentDescription = "Abajo", enabled = enabled, onClick = { onKey(SpecialKey.DOWN) })
                 KeyCap(icon = Icons.Default.KeyboardArrowUp, contentDescription = "Arriba", enabled = enabled, onClick = { onKey(SpecialKey.UP) })
                 KeyCap(icon = Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Derecha", enabled = enabled, onClick = { onKey(SpecialKey.RIGHT) })
+                KeyDivider()
+                KeyCap(label = "alt", active = modifiers.alt, enabled = enabled, onClick = modifiers::toggleAlt)
             }
             Spacer(Modifier.width(6.dp))
             KeyCap(
                 label = "↵",
                 enabled = enabled,
                 primary = true,
-                minWidth = 46.dp,
+                minWidth = 48.dp,
                 onClick = { onKey(SpecialKey.ENTER) },
             )
             Spacer(Modifier.width(5.dp))
             KeyCap(
-                label = "Aa",
+                icon = Icons.Default.Edit,
+                contentDescription = if (lineMode) "Volver al teclado del terminal" else "Modo línea",
                 active = lineMode,
                 enabled = true,
                 onClick = onToggleLineMode,
             )
         }
     }
+}
+
+@Composable
+private fun KeyDivider() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 1.dp)
+            .width(1.dp)
+            .height(18.dp)
+            .background(Border),
+    )
 }
 
 @Composable
@@ -548,7 +547,7 @@ private fun KeyCap(
     active: Boolean = false,
     enabled: Boolean = true,
     primary: Boolean = false,
-    minWidth: Dp = 38.dp,
+    minWidth: Dp = 36.dp,
     onClick: () -> Unit,
 ) {
     val background = when {
@@ -564,10 +563,10 @@ private fun KeyCap(
         enabled -> Ink
         else -> Muted.copy(alpha = 0.45f)
     }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(9.dp)
     Box(
         modifier = Modifier
-            .height(36.dp)
+            .height(34.dp)
             .widthIn(min = minWidth)
             .clip(shape)
             .background(background)
@@ -577,13 +576,13 @@ private fun KeyCap(
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = contentDescription, tint = foreground, modifier = Modifier.size(19.dp))
+            Icon(icon, contentDescription = contentDescription, tint = foreground, modifier = Modifier.size(18.dp))
         } else {
             Text(
                 text = label.orEmpty(),
                 color = foreground,
                 fontFamily = FontFamily.Monospace,
-                fontSize = if (primary) 18.sp else 12.sp,
+                fontSize = if (primary) 17.sp else 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
