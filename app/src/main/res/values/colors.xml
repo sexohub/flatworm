@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="console_bg">#070B09</color>
-    <color name="ic_launcher_bg">#070B09</color>
+    <!-- Azul muestreado del fondo de la imagen del icono (se ve en los bordes que recorta el launcher). -->
+    <color name="ic_launcher_bg">#2F87A0</color>
 </resources>
