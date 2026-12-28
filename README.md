@@ -7,7 +7,7 @@
 
 > Estado: **beta**. El APK se compila con Gradle 8.14.3 / AGP 8.13.2 / Kotlin 2.2.21 y Android SDK 36 (minSdk 26).
 >
-> **Descargar APK:** [Release v0.1.0](https://github.com/sexohub/flatworm/releases/tag/v0.1.0) (`app-debug.apk`, ~12,8 MB).
+> **Descargar APK:** [última release](https://github.com/sexohub/flatworm/releases/latest) (`app-debug.apk`, ~12,8 MB).
 
 ---
 

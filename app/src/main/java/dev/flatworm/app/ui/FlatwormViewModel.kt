@@ -29,6 +29,7 @@ import dev.flatworm.app.util.sanitizeLogText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,7 +82,16 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch {
             manager.tabs.collect { tabs ->
-                _state.update { it.copy(tabs = tabs) }
+                _state.update { st ->
+                    st.copy(
+                        tabs = tabs,
+                        // Keep the "N sesiones" badge in sync when the reaper or
+                        // an external close removes tabs while Projects is visible.
+                        projects = st.projects.map { project ->
+                            project.copy(sessionCount = tabs[project.name]?.size ?: 0)
+                        },
+                    )
+                }
             }
         }
         refreshEnvironment(initial = true)
@@ -260,36 +270,71 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 }
             } catch (c: CancellationException) {
-                // Partial rootfs was already removed by the installer.
-                _state.update {
-                    it.copy(
-                        screen = Screen.Setup,
-                        environment = EnvironmentUi(phase = EnvPhase.NOT_INSTALLED),
-                        install = it.install.copy(
-                            running = false,
-                            step = null,
-                            log = (it.install.log + "Instalación cancelada. No se dejó nada a medias.").takeLast(MAX_LOG_LINES),
-                        ),
-                    )
-                }
-                syncServiceStart()
+                recoverFailedSetup(cancelled = true, message = null)
             } catch (t: Throwable) {
-                val message = sanitizeLogText(t.message ?: t.javaClass.simpleName)
-                _state.update {
-                    it.copy(
-                        screen = Screen.Setup,
-                        environment = EnvironmentUi(phase = EnvPhase.NOT_INSTALLED),
-                        install = it.install.copy(
-                            running = false,
-                            step = null,
-                            error = message,
-                            log = (it.install.log + "✗ $message").takeLast(MAX_LOG_LINES),
-                        ),
-                    )
-                }
-                syncServiceStart()
+                recoverFailedSetup(cancelled = false, message = sanitizeLogText(t.message ?: t.javaClass.simpleName))
             }
         }
+    }
+
+    /**
+     * Handles a cancelled/failed setup run. The rootfs installer wipes partial
+     * base installs itself, but once the base marker exists (failure or cancel
+     * during the agents phase) that environment is valid and must be kept:
+     * telling the user "not installed" while a working rootfs sits on disk
+     * would be wrong and the next attempt would needlessly re-download it.
+     */
+    private suspend fun recoverFailedSetup(cancelled: Boolean, message: String?) {
+        val health = withContext(NonCancellable) { runCatching { env.checkHealth() }.getOrNull() }
+        if (health is EnvironmentHealth.Ready) {
+            val marker = health.marker
+            _state.update { st ->
+                st.copy(
+                    screen = Screen.Projects,
+                    environment = EnvironmentUi(phase = EnvPhase.READY, installedDistro = marker.distro),
+                    selectedDistro = marker.distro,
+                    activeProject = null,
+                    activeTabId = null,
+                    environmentInfo = null,
+                    install = st.install.copy(
+                        running = false,
+                        step = null,
+                        log = (st.install.log + (message?.let { "✗ $it" } ?: "Instalación de agentes cancelada; el entorno base quedó instalado."))
+                            .takeLast(MAX_LOG_LINES),
+                    ),
+                    notice = if (cancelled) {
+                        "Instalación de agentes cancelada. El entorno base quedó listo."
+                    } else {
+                        "El entorno base quedó listo, pero hubo un problema con los agentes: ${message ?: "error desconocido"}"
+                    },
+                )
+            }
+            refreshProjects()
+            refreshEnvironmentInfo()
+            refreshAgentsLive()
+            syncServiceStart()
+            refreshBatteryStatus()
+            return
+        }
+
+        _state.update { st ->
+            st.copy(
+                screen = Screen.Setup,
+                environment = EnvironmentUi(phase = EnvPhase.NOT_INSTALLED),
+                activeProject = null,
+                activeTabId = null,
+                tabs = emptyMap(),
+                environmentInfo = null,
+                install = st.install.copy(
+                    running = false,
+                    step = null,
+                    error = if (cancelled) st.install.error else (message ?: "Error desconocido"),
+                    log = (st.install.log + if (cancelled) "Instalación cancelada. No se dejó nada a medias." else "✗ ${message.orEmpty()}")
+                        .takeLast(MAX_LOG_LINES),
+                ),
+            )
+        }
+        syncServiceStart()
     }
 
     fun cancelInstall() {
@@ -526,7 +571,10 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
             result.onSuccess { created ->
                 refreshProjects()
                 _state.update { it.copy(notice = "Proyecto «$created» creado.") }
-                openProject(created)
+                // openProject() checks the cached project list, which is
+                // refreshed asynchronously; the folder was just created on disk,
+                // so open it directly instead of racing the refresh.
+                openProjectNow(created)
             }.onFailure { t ->
                 _state.update { it.copy(notice = t.message ?: "No se pudo crear el proyecto.") }
             }
@@ -602,12 +650,21 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     // ------------------------------------------------------------------
 
     fun openProject(name: String) {
-        val current = _state.value
-        if (current.projects.none { it.name == name }) {
+        if (_state.value.projects.none { it.name == name }) {
             _state.update { it.copy(notice = "El proyecto «$name» ya no existe.") }
             refreshProjects()
             return
         }
+        openProjectNow(name)
+    }
+
+    /**
+     * Opens (or resumes) [name] without consulting the cached project list.
+     * Used by [openProject] after its existence check and by [createProject]
+     * for a folder that was just created on disk.
+     */
+    private fun openProjectNow(name: String) {
+        val current = _state.value
         val distro = current.environment.installedDistro ?: return
         val existing = manager.tabsOf(name)
         try {
@@ -695,7 +752,12 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         val tab = manager.tabsOf((_state.value.screen as? Screen.Terminal)?.project ?: return)
             .firstOrNull { it.id == tabId } ?: return
         val session = manager.sessionFor(tabId)
-        val running = runCatching { session?.isRunning == true }.getOrDefault(false)
+        // TerminalSession reports isRunning() == true while its pid is still 0
+        // (created but not yet initialized by a TerminalView), and
+        // finishIfRunning() would then call Os.kill(0, SIGKILL), signalling our
+        // own process group. Only a positive pid means a real process.
+        val pid = runCatching { session?.pid ?: -1 }.getOrDefault(-1)
+        val running = pid > 0 && runCatching { session?.isRunning == true }.getOrDefault(false)
         if (!tab.exited && running) {
             _state.update { it.copy(closeTabTarget = tabId) }
         } else {

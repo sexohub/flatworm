@@ -91,8 +91,16 @@ class TerminalSessionManager(
 
     /** Called by the ViewModel when a project terminal becomes visible (or null). */
     fun setVisibleProject(project: String?) {
+        val now = System.currentTimeMillis()
+        val previous = visibleProject
+        // The idle clock starts when the project STOPS being visible. Without
+        // this, working in a terminal for over an hour and then going back
+        // would make the project instantly eligible for the reaper.
+        if (previous != null && previous != project && tabsByProject.containsKey(previous)) {
+            lastViewedAt[previous] = now
+        }
         visibleProject = project
-        if (project != null) lastViewedAt[project] = System.currentTimeMillis()
+        if (project != null) lastViewedAt[project] = now
     }
 
     fun setActiveTab(project: String, tabId: String) {
@@ -109,7 +117,11 @@ class TerminalSessionManager(
      */
     fun createTab(project: String, distro: Distro, kind: TerminalTabKind): TerminalTabInfo {
         val existing = tabsByProject.getOrPut(project) { mutableListOf() }
-        val number = existing.count { it.kind == kind } + 1
+        // Smallest positive number not used by a tab of the same kind, so labels
+        // stay unique after closing a tab in the middle (e.g. Shell 1, Shell 2).
+        val usedNumbers = existing.filter { it.kind == kind }.map { it.number }.toSet()
+        var number = 1
+        while (number in usedNumbers) number++
         val title = when (kind) {
             TerminalTabKind.Shell -> "Shell"
             is TerminalTabKind.Agent -> kind.agentTitle
@@ -184,7 +196,7 @@ class TerminalSessionManager(
         val list = tabsByProject.remove(project) ?: return
         list.forEach { terminate(it) }
         activeByProject.remove(project)
-        if (lastViewedAt.containsKey(project) && visibleProject != project) lastViewedAt.remove(project)
+        lastViewedAt.remove(project)
         if (visibleProject == project) visibleProject = null
         publish()
     }
@@ -193,6 +205,7 @@ class TerminalSessionManager(
         tabsByProject.values.flatten().forEach { terminate(it) }
         tabsByProject.clear()
         activeByProject.clear()
+        lastViewedAt.clear()
         visibleProject = null
         publish()
     }
@@ -203,7 +216,8 @@ class TerminalSessionManager(
      */
     fun reapIdleSessions(now: Long = System.currentTimeMillis()) {
         val idle = tabsByProject.keys.filter { project ->
-            project != visibleProject && now - (lastViewedAt[project] ?: 0L) > IDLE_TIMEOUT_MS
+            // A project without a timestamp is treated as just viewed, never reaped at once.
+            project != visibleProject && now - (lastViewedAt[project] ?: now) > IDLE_TIMEOUT_MS
         }
         if (idle.isEmpty()) return
         idle.forEach { project ->
@@ -223,8 +237,12 @@ class TerminalSessionManager(
             // Killing the PTY session leader makes the kernel SIGHUP the guest
             // foreground process group, and --kill-on-exit cleans up the rest.
             runCatching { Os.kill(-pid, OsConstants.SIGHUP) }
+            runCatching { session.finishIfRunning() }
         }
-        runCatching { session.finishIfRunning() }
+        // pid == 0 means the TerminalView never initialized this session, so no
+        // process exists. Calling finishIfRunning() here would be dangerous:
+        // TerminalSession.isRunning() returns true for 0 and its Os.kill(0,
+        // SIGKILL) would signal every process in our own process group.
         tab.view = null
     }
 

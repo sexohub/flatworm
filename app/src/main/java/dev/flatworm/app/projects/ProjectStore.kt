@@ -6,6 +6,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.util.UUID
 
 /** Pure naming rules, unit-testable without Android. */
 object ProjectRules {
@@ -79,8 +80,24 @@ class ProjectStore(private val paths: RootfsPaths) {
         return runCatching {
             val oldDir = File(paths.projectsDir, oldName)
             val newDir = File(paths.projectsDir, newName)
-            if (newDir.exists()) throw IOException("Ya existe una carpeta con ese nombre.")
-            Files.move(oldDir.toPath(), newDir.toPath())
+            // Emulated external storage is case-insensitive: "blog" and "Blog"
+            // are the same directory there, so newDir.exists() would be true for
+            // a case-only rename. Move through a hidden temporary name instead
+            // (also valid on case-sensitive filesystems).
+            val caseOnly = oldName.equals(newName, ignoreCase = true)
+            if (!caseOnly) {
+                if (newDir.exists()) throw IOException("Ya existe una carpeta con ese nombre.")
+                Files.move(oldDir.toPath(), newDir.toPath())
+            } else {
+                val tempDir = File(paths.projectsDir, ".flatworm-rename-${UUID.randomUUID()}")
+                Files.move(oldDir.toPath(), tempDir.toPath())
+                try {
+                    Files.move(tempDir.toPath(), newDir.toPath())
+                } catch (t: Throwable) {
+                    runCatching { if (!oldDir.exists()) Files.move(tempDir.toPath(), oldDir.toPath()) }
+                    throw t
+                }
+            }
             newName
         }
     }

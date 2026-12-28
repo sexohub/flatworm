@@ -102,19 +102,24 @@ class RootfsInstaller(
             onLog("Rootfs descargado: $usedUrl")
 
             onStep(InstallStep.Extract)
-            paths.rootfsDir.mkdirs()
-            TarExtractor.extract(archive, paths.rootfsDir)
-            runCatching { archive.delete() }
+            // Decompressing a ~95 MB Debian rootfs takes seconds: never on Main.
+            withContext(Dispatchers.IO) {
+                paths.rootfsDir.mkdirs()
+                TarExtractor.extract(archive, paths.rootfsDir)
+                runCatching { archive.delete() }
+            }
 
             onStep(InstallStep.Configure)
-            configure(distro)
+            withContext(Dispatchers.IO) { configure(distro) }
             onLog("Rootfs extraído y configurado (DNS, PATH de agentes, montajes).")
 
             installBasePackages(distro, onStep, onLog)
 
-            GuestBootstrap.ensure(paths)
             val marker = InstallMarker(distro, abi.abi, arch, System.currentTimeMillis())
-            writeMarker(marker)
+            withContext(Dispatchers.IO) {
+                GuestBootstrap.ensure(paths)
+                writeMarker(marker)
+            }
             onLog("Paquetes base instalados. Entorno listo.")
             return marker
         } catch (c: CancellationException) {
