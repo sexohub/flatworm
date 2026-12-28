@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Flatworm</string>
+    <string name="channel_service_name">Servicio Flatworm</string>
+    <string name="channel_service_desc">Mantiene el entorno Linux listo y muestra su estado tras el arranque.</string>
+</resources>

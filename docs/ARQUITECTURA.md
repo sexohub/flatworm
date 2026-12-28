@@ -1,0 +1,464 @@
+# Arquitectura de Flatworm
+
+Documento técnico de referencia. Flatworm es una app Android (Kotlin + Jetpack Compose) que ejecuta un Linux ligero en espacio de usuario con **proot** y ofrece una superficie de trabajo dedicada para agentes de código en terminal, inspirada en Kai Build.
+
+---
+
+## 1. Principios de diseño
+
+1. **Una sola pantalla, tres estados.** No hay librería de navegación ni segunda superficie (chat, ajustes, etc.). `FlatwormRoot` renderiza `Screen.Loading / Setup / Projects / Terminal` a partir de un único `FlatwormUiState`.
+2. **El entorno real es la única fuente de verdad.** Un agente está instalado si su binario existe, es ejecutable y responde a `--version` dentro del rootfs. Un entorno está listo si un comando ejecutado con proot devuelve la salida esperada. Los archivos de estado son solo pistas.
+3. **`/root` es ejecutable; solo los proyectos salen fuera.** El rootfs y `/root` viven en `filesDir`; únicamente `projects` se enlaza desde `getExternalFilesDir()` a `/root/projects`.
+4. **Sesiones fuera del ciclo de vida de la Activity.** Las sesiones PTY viven en `AppContainer` (ámbito de Application). Rotar, cambiar de pantalla o abrir otra app no las destruye.
+5. **Nada de root.** proot + `-0` simulan uid 0; no se toca el sistema.
+
+---
+
+## 2. Capas y módulos
+
+Un solo módulo Gradle (`:app`) con capas separadas por paquete. Cada borde es una interfaz pequeña que se puede probar o sustituir.
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ Presentación (ui/)                                                   │
+│  MainActivity → FlatwormTheme → FlatwormRoot                         │
+│    SetupScreen · ProjectsScreen · TerminalScreen · ServiceSheet      │
+│    FlatwormViewModel  ⇄  FlatwormUiState (StateFlow)                 │
+└───────────────┬───────────────────────────────┬──────────────────────┘
+                │                               │
+┌───────────────▼──────────────┐  ┌─────────────▼──────────────────────┐
+│ Dominio de entorno (linux/,  │  │ Terminal (terminal/)               │
+│ agents/, projects/)          │  │  TerminalSessionManager            │
+│  EnvironmentManager          │  │   └ Termux TerminalSession (PTY)   │
+│   ├ RootfsInstaller          │  │  TerminalKeys (xterm encoding)     │
+│   ├ AgentManager             │  │  ComposeTerminal (AndroidView)     │
+│   ├ ProotLauncher            │  └─────────────┬──────────────────────┘
+│   ├ RootfsDownloader         │                │
+│   ├ TarExtractor             │                │
+│   └ GuestBootstrap           │                │
+│  ProjectStore + ProjectRules │                │
+└───────────────┬──────────────┘                │
+                │                               │
+┌───────────────▼───────────────────────────────▼──────────────────────┐
+│ Servicio y arranque (service/)                                       │
+│  BootReceiver → FlatwormForegroundService (specialUse)               │
+│  ServiceStatusRepository · Notifications · BatteryHelper             │
+└───────────────┬──────────────────────────────────────────────────────┘
+                │
+┌───────────────▼──────────────────────────────────────────────────────┐
+│ Núcleo (core/, util/)                                                │
+│  AppContainer (DI manual) · Prefs · FileOps · ShellText              │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+| Módulo/paquete | Responsabilidad | Piezas clave |
+| --- | --- | --- |
+| `ui` | Máquina de estados, acciones de usuario, diálogos, hoja de servicio | `FlatwormViewModel`, `FlatwormRoot`, `SetupScreen`, `ProjectsScreen`, `TerminalScreen`, `ServiceSheet` |
+| `linux` | Ciclo de vida del rootfs, proot, descarga/extracción, salud del entorno | `RootfsInstaller`, `ProotLauncher`, `TarExtractor`, `RootfsDownloader`, `GuestBootstrap`, `EnvironmentManager`, `Distro`, `DeviceArch`, `RootfsPaths` |
+| `agents` | Catálogo, instalación con estrategias, sondeo en vivo, enlaces | `AgentCatalog`, `AgentManager`, `AgentStatus` |
+| `projects` | Listar/crear/renombrar/eliminar carpetas de proyecto | `ProjectStore`, `ProjectRules` |
+| `terminal` | Sesiones PTY, pestañas, codificación de teclas, vista Termux | `TerminalSessionManager`, `TerminalKeys`, `ComposeTerminal` |
+| `service` | Arranque en `BOOT_COMPLETED`, foreground service, estado y batería | `BootReceiver`, `FlatwormForegroundService`, `ServiceStatusRepository`, `Notifications`, `BatteryHelper` |
+| `core` / `util` | Contenedor de dependencias, preferencias, utilidades sin Android | `AppContainer`, `Prefs`, `FileOps`, `ShellText` |
+
+`AppContainer` se crea en `FlatwormApp.onCreate()` y sobrevive a cualquier recreación de Activity. El reaper de sesiones ociosas corre en un `CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)` dentro del contenedor.
+
+---
+
+## 3. Máquina de estados de la UI
+
+```kotlin
+sealed interface Screen {
+    data object Loading : Screen      // comprobando marker + salud real
+    data object Setup : Screen        // sin entorno o entorno roto
+    data object Projects : Screen     // entorno verificado
+    data class Terminal(val project: String) : Screen
+}
+```
+
+- **Init del ViewModel:** siembra preferencias (`selectedDistro`, `selectedAgents`, `openWith`, `bootAutostart`), colecciona `ServiceStatusRepository.status` y `TerminalSessionManager.tabs`, y llama a `refreshEnvironment(initial = true)`.
+- **`refreshEnvironment()`** ejecuta `EnvironmentManager.checkHealth()` en IO:
+  - `NotInstalled` → `Screen.Setup`.
+  - `Broken(msg)` → `Screen.Setup` con panel de error; el botón pasa a «Reinstalar».
+  - `Ready(marker)` → `Screen.Projects`, `onProjectsShown()` (lista de proyectos, sondeo de agentes, info de disco, estado de batería) y `syncServiceStart()`.
+- **`install()`** fija `screen = Setup`, `environment.phase = INSTALLING` y transmite `InstallEvent` (progreso + log) al estado. Al terminar pasa a `Projects`; si algún agente falla, el entorno queda listo y se muestra un aviso con «Reintentar». Cancelar o fallar borra el rootfs parcial y vuelve a `Setup`.
+- **`openProject(name)`** crea la primera pestaña con `openWith` (si el agente recordado sigue verificado) o un shell, y pasa a `Terminal(name)`.
+- **`leaveTerminal()`** (botón atrás o gesto del sistema vía `BackHandler`) vuelve a `Projects` **sin cerrar sesiones**.
+- **`newTab(agentId?)`**, **`selectTab`**, **`requestCloseTab`** (confirma si hay proceso vivo), **`createProject`**, **`renameProject`**, **`deleteProject`**, **`uninstallEnvironment`**, **`setBootAutostart`**, etc. viven todos en el ViewModel y actualizan un único `MutableStateFlow<FlatwormUiState>`.
+
+La UI consume `state` con `collectAsStateWithLifecycle()`. Las noticias puntuales viajan en `state.notice` y se muestran con `SnackbarHost`.
+
+---
+
+## 4. Almacenamiento y aislamiento
+
+```
+filesDir/linux/                       (privado, misma partición que /data)
+├── rootfs/                           rootfs extraído (binarios, /root, agentes)
+├── tmp/                              host dir enlazado como /tmp
+├── install.properties                marcador escrito SOLO tras los paquetes base
+cacheDir/rootfs-downloads/            tarballs y .part temporales
+getExternalFilesDir()/projects/       carpetas de proyecto (enlazadas a /root/projects)
+```
+
+- **Montajes del guest:** `--bind=/dev`, `--bind=/proc`, `--bind=/sys`, `--bind=<tmp>:/tmp`, `--bind=<projects>:/root/projects`. Nada más del host es visible.
+- **`/root` no se monta desde fuera:** los instaladores de agentes escriben en `~/.local/bin`, `~/.opencode/bin`, `~/.grok/bin`… dentro del rootfs, que es almacenamiento privado ejecutable. El almacenamiento externo de Android suele estar montado `noexec` y además está expuesto a MTP; por eso solo los datos de proyecto viven ahí.
+- El marcador `install.properties` contiene `distro`, `abi`, `arch` y `createdAt`. Sin marcador, la UI considera el entorno no instalado aunque exista una carpeta `rootfs/` a medias.
+
+### Borrado seguro
+
+`FileOps.deleteTreeNoFollow` usa `Files.walkFileTree` sin `FOLLOW_LINKS`: si un proyecto contiene un symlink hacia el rootfs, al borrar el proyecto solo se elimina el enlace. El mismo helper se usa para borrar el rootfs y archivos temporales.
+
+---
+
+## 5. Capa proot
+
+### 5.1 Binarios nativos y W^X
+
+`jniLibs/<abi>/` contiene:
+
+| Archivo en `jniLibs` | Origen (`ahmed-alnassif/proot` `v26.10.08-a179d3e`) | Se ejecuta como |
+| --- | --- | --- |
+| `libproot.so` | `proot` | `nativeLibraryDir/libproot.so` |
+| `libproot-loader.so` | `loader` | `PROOT_LOADER` |
+| `libproot-loader32.so` | `loader-m32` (solo ABIs de 64 bits) | `PROOT_LOADER_32` |
+
+Empaquetado: `packaging.jniLibs.useLegacyPackaging = true` → `extractNativeLibs=true` en el manifiesto fusionado → los `.so` se extraen a `nativeLibraryDir`, donde SELinux permite `execute` sobre `apk_lib_file`.
+
+**W^X en Android 10+:** las apps con `targetSdk >= 29` no pueden hacer `execve()` sobre archivos de su directorio de datos (el dominio SELinux `untrusted_app_29+` no tiene `execute` sobre `app_data_file`). Por eso los ejecutables que lanza la app (`proot` y su *loader*) son librerías nativas de la APK. El *loader* de PRoot (`PROOT_LOADER`) es quien carga y ejecuta los ELF invitados (bash, agentes, etc.) que viven en `filesDir/linux/rootfs`. La build usada enlaza `talloc` de forma estática: `libproot.so` solo depende de `libc.so` y `libdl.so` del sistema.
+
+### 5.2 Línea de comandos
+
+`ProotLauncher.oneShotCommand()` construye:
+
+```
+<prootPath>
+  [--link2symlink -L]                         # solo Debian (ver 5.4)
+  --kill-on-exit
+  --rootfs=<filesDir>/linux/rootfs
+  --bind=/dev --bind=/proc --bind=/sys
+  --bind=<tmpDir>:/tmp
+  --bind=<projectsDir>:/root/projects
+  -0
+  -w <workingDirGuest>
+  /usr/bin/env -i HOME=/root USER=root LOGNAME=root LANG=C.UTF-8 LC_ALL=C.UTF-8
+                 TERM=<term> COLORTERM=truecolor PATH=<GUEST_PATH>
+                 NPM_CONFIG_PREFIX=/usr/local [EXTRA=VALUE...]
+  /bin/bash -lc '<script>'                    # loginShell=true
+  # o /bin/sh -c '<script>' durante el bootstrap previo a bash
+```
+
+Entorno **del proceso proot** (no del guest): `PROOT_TMP_DIR=<tmpDir>`, `PROOT_LOADER=<nativeLibraryDir>/libproot-loader.so` y, si existe, `PROOT_LOADER_32=<nativeLibraryDir>/libproot-loader32.so`.
+
+El doble entorno es intencionado: proot necesita sus variables en su propio proceso, pero el payload arranca con `/usr/bin/env -i` para tener un entorno limpio y conocido sin fugas del host. `--kill-on-exit` evita procesos huérfanos cuando el comando termina o proot muere. `-0` hace creer al guest que es root (ficheros propiedad de root, sin `setresuid` real).
+
+`GUEST_PATH`:
+
+```
+/root/.opencode/bin:/root/.grok/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+```
+
+### 5.3 Descarga y extracción
+
+- **Alpine Linux 3.22.5** (fijado a propósito): `https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/<arch>/alpine-minirootfs-3.22.5-<arch>.tar.gz` con mirrors de respaldo (`mirrors.edge.kernel.org`, `ftp.halifax.rwth-aachen.de`). La versión está fijada porque **Alpine 3.23+ trae apk-tools 3**, que usa `execveat()` de una forma que proot no soporta y haría fallar `apk add`.
+- **Debian 12 bookworm**: se consulta `https://images.linuxcontainers.org/meta/1.0/index-user`, se elige la línea más reciente `debian;bookworm;<arch>;default;…` y se descarga `<ruta>/rootfs.tar.xz` del mismo índice. Arquitecturas: `arm64`, `armhf`, `amd64` (no hay `i386` para bookworm: en `x86` solo se ofrece Alpine).
+- `RootfsDownloader` usa `HttpURLConnection`, escribe a `.part`, informa progreso por porcentaje, prueba URLs en orden y borra el `.part` si falla o se cancela.
+- `TarExtractor` usa Commons Compress (`TarArchiveInputStream` + `GzipCompressorInputStream`/`XZCompressorInputStream`). Detalles críticos:
+  - **Nunca escribe a través de un symlink.** Cada componente padre se resuelve dentro del directorio destino (máx. 40 saltos); un enlace absoluto como `abs -> /tmp` se interpreta dentro del rootfs, y un enlace relativo que escape (`../../..`) hace que la entrada se descarte. Un `bin -> usr/bin` legítimo sigue funcionando.
+  - Hardlinks: intenta `Files.createLink`; si el kernel lo rechaza, copia el archivo y aplica permisos.
+  - Preserva el bit de ejecución a partir del modo tar (`mode & 0o111`).
+  - Rechaza `..`, NUL y entradas vacías; las rutas absolutas se relativizan a la raíz.
+- **Configuración tras extraer** (`RootfsInstaller.configure`):
+  - `etc/resolv.conf` se reemplaza por un archivo regular (`8.8.8.8`, `1.1.1.1`, `8.8.4.4`) porque las imágenes LXC lo traen como symlink a `/run/systemd/resolve/...` inexistente bajo proot. `etc/hosts` ídem.
+  - Debian: directorios de apt/dpkg, `force-unsafe-io` (evita fsync por archivo), `APT::Sandbox::User "root";` (en perfiles de trabajo Android bloquea el `setresuid` a `_apt`), y flags `--link2symlink -L` (dpkg usa hardlinks que Android rechaza dentro del sandbox; `-L` corrige el `lstat` de los symlinks emulados).
+  - Alpine: `etc/apk/repositories` con `main` + `community` del mirror activo; se reescribe y se reintenta `apk add` con los demás mirrors si falla.
+  - `GuestBootstrap.ensure()`: perfil de PATH, `probe.sh`, puntos de montaje (`/root/projects`, `/tmp`, `/usr/local/bin`, `/root/.local/bin`).
+
+### 5.4 Paquetes base
+
+**Debian** (`apt-get update -qq` + `apt-get install -y -qq --no-install-recommends`):
+
+`bash ca-certificates curl wget git python3 python3-pip python3-venv tar xz-utils unzip zip less nano coreutils findutils procps jq ripgrep openssh-client`
+
+**Alpine** (`apk add --no-cache --no-progress`):
+
+`bash ca-certificates curl wget git python3 py3-pip tar xz unzip zip coreutils findutils procps-ng jq ripgrep less nano ncurses-terminfo-base openssh-client-default nodejs npm gcompat`
+
+- `openssh-client-default` es el paquete real de Alpine 3.22 que provee `ssh`/`scp` (el nombre virtual es `openssh-client`).
+- Node.js/npm se instala en Alpine siempre y en Debian **solo cuando un agente lo necesita**: `AgentManager` antepone un guard a cada comando `npm …` que instala `nodejs npm` si faltan.
+- El bootstrap se ejecuta con `/bin/sh -c` (`loginShell = false`) hasta que bash existe; luego `GuestBootstrap.ensure()` y se escribe el marcador.
+
+### 5.5 Salud real
+
+`EnvironmentManager.checkHealth()`:
+
+1. Lee el marcador; sin él → `NotInstalled`.
+2. Comprueba que existan `libproot.so` y `libproot-loader.so`.
+3. Ejecuta `printf 'FLATWORM_OK\n'` con proot (timeout 40 s).
+4. Solo si la salida contiene `FLATWORM_OK` → `Ready(marker)`. Si no → `Broken(detalle)`.
+
+Esto se usa al abrir la app, al pulsar «Comprobar», y en cada arranque del servicio.
+
+---
+
+## 6. PATH, shells de login y agentes
+
+### 6.1 Por qué falla el PATH «obvio»
+
+Cada instalador oficial coloca el binario en un directorio distinto:
+
+| Agente | Binario | Ruta típica |
+| --- | --- | --- |
+| OpenCode | `opencode` | `/root/.opencode/bin/opencode` |
+| Claude Code | `claude` | `/root/.local/bin/claude` (a veces solo `/root/.local/share/claude/versions/<v>`) |
+| Antigravity CLI | `agy` | `/root/.local/bin/agy` |
+| Grok CLI | `grok` | `/root/.grok/bin/grok` |
+| Codex CLI | `codex` | `/usr/local/bin/codex` (npm) |
+
+`bash -l` reconstruye `PATH` desde `/etc/profile`, descartando el PATH inyectado. Y los instaladores suelen saltarse escribir en `.bashrc` si su directorio ya estaba en `PATH` durante la instalación. Resultado: el binario existe pero «no se encuentra».
+
+### 6.2 Solución en tres capas
+
+1. **Inyección en el entorno de proot:** `GUEST_PATH` y `NPM_CONFIG_PREFIX=/usr/local` en cada ejecución (one-shot y PTY).
+2. **Perfiles de shell:** `GuestBootstrap` copia `assets/guest/etc/profile.d/10-flatworm-path.sh` (antepone cada dir de agentes si no está), crea `/root/.bash_profile` si no existe (carga `profile.d`, `.profile`, `.bashrc`) y añade un bloque idempotente `# >>> flatworm >>>` a `.profile`, `.bashrc` y `.bash_profile`. `NPM_CONFIG_PREFIX=/usr/local` garantiza que `npm i -g` deje los enlaces en `/usr/local/bin` (en PATH).
+3. **Enlaces y lanzamiento por ruta absoluta:** tras cada sondeo, `AgentManager.linkIntoLocalBin()` crea (si no hay un archivo real) un symlink en `/root/.local/bin/<binario>` apuntando al binario resuelto. Al abrir una pestaña de agente, `TerminalLaunch.Agent` lleva la **ruta absoluta** resuelta y el script de la sesión la ejecuta entrecomillada; al salir del agente hace `exec /bin/bash -l` para dejar un shell utilizable.
+
+### 6.3 Sondeo en vivo (`fw_probe`)
+
+`assets/guest/usr/local/lib/flatworm/probe.sh` se ejecuta dentro de un `bash -lc` en proot y emite líneas:
+
+```
+FW_PROBE<TAB>id<TAB>OK|UNUSABLE|MISSING<TAB>ruta<TAB>detalle
+```
+
+Para cada agente:
+
+1. Si es `claude` y no existe `/root/.local/bin/claude` pero sí `/root/.local/share/claude/versions/`, enlaza la versión más alta (`sort -V`).
+2. Busca el binario con `command -v` (PATH real del shell de login) y, si no, en sus `fallbackPaths` absolutos. Debe ser archivo y ejecutable (`-f` y `-x`).
+3. Ejecuta `timeout 25 <bin> --version </dev/null 2>&1` y captura el primer renglón.
+   - rc 0 → `OK` (instalado y funcional).
+   - rc ≠ 0 → `UNUSABLE` (existe pero no corre: típico binario glibc en Alpine).
+   - no encontrado → `MISSING`.
+4. `AgentManager.parseProbeOutput()` (función pura, testeada) mapea las líneas a `AgentStatus(INSTALLED | UNUSABLE | MISSING | UNKNOWN)`; las entradas sin línea quedan `UNKNOWN`, nunca se adivinan.
+
+Se sondean **todos** los agentes del catálogo en una sola invocación de proot (una por agente en instalaciones individuales). El estado nunca se guarda en disco: se recalcula al entrar en Proyectos, al pulsar «Comprobar», tras cada instalación y en el servicio de arranque.
+
+### 6.4 Instalación con estrategias y verificación
+
+`AgentSpec` define una lista ordenada de instaladores por distro. `AgentManager.install()`:
+
+1. Ejecuta el comando con `set -o pipefail` en un `bash -lc` (timeout 900 s); si empieza por `npm`, antepone el guard de Node.js.
+2. Registra el final de stdout/stderr y el código de salida en el log (solo informativo).
+3. **Sondea el agente**. Si no queda `INSTALLED`, pasa a la siguiente estrategia (p. ej. script oficial → npm).
+4. Devuelve el `AgentStatus` final y el detalle del último fallo.
+
+| Agente | Debian (en orden) | Alpine (en orden) |
+| --- | --- | --- |
+| OpenCode | `curl -fsSL https://opencode.ai/install \| bash` → `npm install -g opencode-ai` | `npm install -g opencode-ai` → script oficial |
+| Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` → `npm install -g @anthropic-ai/claude-code` | npm → script oficial |
+| Antigravity CLI | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | *(no disponible: el binario exige glibc)* |
+| Grok CLI | `curl -fsSL https://x.ai/cli/install.sh \| bash` → `npm install -g @xai-official/grok` | npm → script oficial |
+| Codex CLI | `npm install -g @openai/codex` | `npm install -g @openai/codex` |
+
+Un instalador puede devolver 0 sin haber dejado nada útil (p. ej. `curl | bash` con la descarga caída): por eso el éxito depende exclusivamente del sondeo posterior.
+
+---
+
+## 7. Proyectos
+
+- `ProjectStore.list()` lista `projectsDir` sin seguir symlinks, ignorando ocultos (`.…`). Todo lo que el usuario cree desde la terminal dentro de `/root/projects` aparece al volver a Proyectos (se refresca en `ON_RESUME` y al volver de la terminal).
+- `ProjectRules.validate()` (puro, testeado): no vacío, ≤ 64 caracteres, sin `/`, `\`, caracteres de control, sin empezar por `.`, sin duplicados ignorando mayúsculas/minúsculas (salvo renombrar el mismo proyecto cambiando solo mayúsculas).
+- **Crear:** valida, `mkdirs`, refresca y abre directamente la terminal nueva.
+- **Renombrar:** cierra primero todas las sesiones del proyecto (su `cwd` deja de existir), valida, `Files.move`, refresca.
+- **Eliminar:** cierra sesiones, confirma nombrando el proyecto y el número de sesiones abiertas, borra con `deleteTreeNoFollow`.
+- La fila muestra `/root/projects/<nombre>` y, si hay pestañas vivas, «N sesión(es)» con punto verde; tocar abre el proyecto **reanudando** sus pestañas existentes.
+
+---
+
+## 8. Terminal y sesiones
+
+### 8.1 Piezas
+
+- **Termux `terminal-emulator` + `terminal-view` `v0.118.3`** (AAR locales en `app/libs/`, Apache-2.0): `TerminalSession` abre el PTY vía JNI (`libtermux.so`, `forkpty` + `execvp`) y mantiene un emulador VT con scrollback; `TerminalView` dibuja la rejilla y gestiona teclado, selección, gestos y mouse reporting. El AAR de `terminal-emulator` está reempaquetado con `libtermux.so` compilado desde `termux.c` (upstream v0.118.3) con el NDK r29: sus segmentos LOAD de 64 bits quedan alineados a 16 KB (el artefacto original de JitPack usaba 4 KB, lo que rompe en dispositivos Android 15+ con páginas de 16 KB). Las AAR viven en el repo, por lo que el build no depende de JitPack.
+- `ProotLauncher.interactiveCommand()` devuelve `shellPath = libproot.so`, `args = argv completo` (incluido `argv[0]`, porque el JNI pasa `args` tal cual a `execvp`) y `env = [PROOT_LOADER=…, PROOT_TMP_DIR=…, PROOT_LOADER_32=…]`. El `cwd` del proceso nativo es `filesDir/linux`; el directorio de trabajo real lo fija proot con `-w /root/projects/<proyecto>`.
+- Script de la sesión:
+  - Shell: `exec /bin/bash -l` (login interactivo).
+  - Agente: `'<ruta absoluta del binario>'; exec /bin/bash -l`. El agente hereda el PTY (TUIs a pantalla completa funcionan); al salir queda un bash en el mismo directorio.
+- Un `TerminalSession` por pestaña, con `transcriptRows = 4000` y su propio `TabSessionClient`. El emulador y su contenido viven en la sesión, no en la vista: al cambiar de pestaña o rotar se crea/adjunta otra `TerminalView` y se llama a `attachSession()`.
+
+### 8.2 `TerminalSessionManager`
+
+- Estado en memoria: `tabsByProject`, `activeByProject`, `lastViewedAt`, `visibleProject`, y `tabs: StateFlow<Map<String, List<TerminalTabInfo>>>`.
+- Operaciones (siempre en el hilo principal): `createTab`, `closeTab`, `closeProjectTabs`, `closeAllTabs`, `attachView`/`detachView`, `write`, `sendLine`, `setVisibleProject`, `setActiveTab`, `reapIdleSessions`.
+- `attachView` guarda una `WeakReference<TerminalView>`; `TabSessionClient.onTextChanged` llama a `view.onScreenUpdated()` (pintado coalescido por la propia vista) y `onSessionFinished` marca la pestaña como `exited` y publica el estado.
+- **Cierre de pestaña:** si la sesión sigue viva se pide confirmación. Al confirmar: `SIGHUP` al grupo de proot, `TerminalSession.finishIfRunning()` (SIGKILL al líder de sesión), lo que provoca que el kernel envíe SIGHUP al grupo de foreground del PTY; `--kill-on-exit` limpia los trazados restantes.
+- **Reaper:** cada 60 s cierra las pestañas de proyectos que llevan más de 1 h sin abrirse y que no son el proyecto visible. Es el único cierre automático.
+- **Volver atrás** (`BackHandler`) solo saca la terminal de pantalla: las pestañas siguen ejecutándose y el contador del proyecto lo refleja.
+
+### 8.3 Entrada
+
+- **Modo teclado (por defecto):** la `TerminalView` recibe el IME; un toque enfoca y muestra el teclado. `TerminalViewClientImpl` implementa `readControlKey()`/`readAltKey()` con los latches de `TerminalModifiers` y `onCodePoint()` aplica Ctrl/Alt una sola vez (transforma el punto de código, escribe los bytes y consume los latches).
+- **Fila de teclas:** `Ctrl`, `Alt`, `Esc`, `Tab`, `←`, `↓`, `↑`, `→` (scroll horizontal) + `Enter` (siempre visible, verde) + `Aa` (modo línea). `TerminalKeys.kt` codifica:
+  - Ctrl: `a-z`/`A-Z` → 1..26; `[ \ ] ^ _ / ?` → 27..31 / 127; espacio → NUL; Alt antepone `ESC`.
+  - Flechas: `ESC [ A/B/C/D`, o `ESC O A/B/C/D` si la app activó el modo cursor de aplicación (`isCursorKeysApplicationMode()`), o `ESC [ 1 ; m X` con modificadores (m = 1 + Alt·2 + Ctrl·4).
+- **Modo línea:** un `OutlinedTextField` sobre la fila de teclas; al enviar manda la línea + `\r`. Útil para prompts largos con autocorrección; el borrador se conserva por pestaña.
+- **Zoom:** pinza → `onScale` ajusta el tamaño de fuente (9–22 sp) y recalcula filas/columnas.
+- **Geometría:** `TerminalView.onSizeChanged → updateSize()` llama a `TerminalSession.updateSize(cols, rows, …)` que hace `TIOCSWINSZ` + `SIGWINCH`. Al rotar o abrir el teclado (`imePadding()`), las apps TUI se reajustan.
+
+### 8.4 Ciclo de vida
+
+- **Rotación:** la Activity se recrea, el ViewModel y `AppContainer` no. La vista nueva se adjunta a la misma `TerminalSession`; el contenido y el proceso siguen.
+- **Salir de la app:** el servicio en primer plano mantiene el proceso con prioridad; si Android lo mata, los PTY mueren con él. El rootfs y los proyectos persisten; al reabrir se vuelve a `Projects` (las pestañas no se restauran).
+- **Proceso huérfano:** al morir el líder de sesión del PTY (proot), el kernel manda SIGHUP al grupo de foreground; `--kill-on-exit` cubre la salida normal.
+
+---
+
+## 9. Arranque automático, servicio y batería
+
+### 9.1 Flujo
+
+```
+BOOT_COMPLETED / MY_PACKAGE_REPLACED / QUICKBOOT_POWERON
+        │
+        ▼
+BootReceiver.onReceive()
+  ├─ si !prefs.bootAutostart() → estado STOPPED y fin
+  └─ FlatwormForegroundService.start(ACTION_BOOT)
+        │
+        ▼
+ForegroundService.onStartCommand()
+  ├─ promote(STARTING)  ← startForeground en < 5 s (ServiceCompat + tipo)
+  ├─ serviceStatus.update(STARTING)
+  └─ coroutine (IO): EnvironmentManager.checkHealth()
+         ├─ NotInstalled → WAITING  "Entorno Linux no instalado…"
+         ├─ Broken       → ERROR    "Entorno dañado: …"
+         └─ Ready        → probeAgents() → ACTIVE "Debian 12 (bookworm) · 2 agentes listos"
+     → actualiza ServiceStatusRepository y la notificación
+```
+
+- `ServiceStatusRepository` persiste fase, mensaje, timestamps de último cambio, última comprobación y último arranque en `SharedPreferences` y expone `StateFlow<ServiceStatus>`; la UI lo colecciona siempre (píldora en Setup/Proyectos, hoja de servicio global).
+- La notificación (canal `flatworm_service`, importancia baja, ongoing, `onlyAlertOnce`, acción «Comprobar») se reconstruye con cada cambio de estado. `START_STICKY` reinstaura el servicio si el sistema lo mata; con intent nulo se vuelve a promover y comprobar.
+- `onDestroy` publica `STOPPED`. Desactivar «Iniciar al encender» detiene el servicio con `stopService` y desactiva el arranque en `BootReceiver`.
+
+### 9.2 Tipo de foreground service: `specialUse`
+
+En el manifiesto:
+
+```xml
+<service android:name=".service.FlatwormForegroundService"
+         android:exported="false"
+         android:foregroundServiceType="specialUse">
+  <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+            android:value="Entorno Linux local (proot) y comprobación de arranque" />
+</service>
+```
+
+Motivo: Android 15 prohíbe lanzar desde `BOOT_COMPLETED` los tipos `dataSync`, `camera`, `mediaPlayback`, `phoneCall`, `mediaProjection` y `microphone`; `specialUse` no está en esa lista. Se declara el permiso `FOREGROUND_SERVICE_SPECIAL_USE` (API 34+) y se pasa el tipo a `ServiceCompat.startForeground` en API 34+.
+
+### 9.3 Restricciones de fondo (Android 12–16) y qué hace Flatworm
+
+| Restricción | Efecto | Mitigación en Flatworm |
+| --- | --- | --- |
+| Android 12+: arranque de FGS desde segundo plano | `ForegroundServiceStartNotAllowedException` | El arranque viene de `BOOT_COMPLETED` (exento) o de la app en primer plano; cualquier fallo se captura y se publica como `ERROR` |
+| Android 13+: permiso runtime `POST_NOTIFICATIONS` | Sin permiso, la notificación del FGS no se ve en la bandeja | Se solicita al abrir la app (API 33+); el servicio funciona igual y la hoja de servicio indica el estado |
+| Android 14+: tipo obligatorio de FGS + permiso de tipo | Excepción si falta | `specialUse` + `FOREGROUND_SERVICE_SPECIAL_USE` |
+| Android 15: límites de 6 h para `dataSync`, bloqueo de tipos desde `BOOT_COMPLETED` | El servicio muere o no arranca | Tipo `specialUse` |
+| Doze / App Standby / Optimización de batería | Retrasa o mata el proceso | Se guía al usuario para marcar «Sin restricciones» (`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) y se muestra un aviso persistente en Proyectos mientras siga activa |
+| ROMs de fabricante (MIUI, EMUI, One UI, ColorOS, Funtouch…) | Matan procesos en segundo plano o bloquean autoarranque | `BatteryHelper.manufacturerHint()` muestra la ruta concreta; botones a «Ajustes de la app» y a la exención de batería; recordatorio de bloquear la tarjeta en Recientes |
+| Force-stop manual del usuario | La app queda en estado *stopped*; no recibe `BOOT_COMPLETED` | No hay solución programática; se documenta y se indica abrir la app tras reiniciar |
+| Android 13+: `BOOT_COMPLETED` llega tras el desbloqueo (almacenamiento con credenciales) | El servicio arranca después de desbloquear | Aceptable: el rootfs está en almacenamiento cifrado por credenciales |
+
+No se usan alarmas exactas, JobScheduler ni `REQUEST_INSTALL_PACKAGES`. No hay forma de garantizar supervivencia: el servicio mejora la prioridad y la exención de batería reduce mucho las muertes, pero el usuario siempre puede verse afectado por el LMK.
+
+---
+
+## 10. Dependencias, permisos y manifiesto
+
+### 10.1 Versiones
+
+- Gradle **8.14.3**, Android Gradle Plugin **8.13.2**, Kotlin **2.2.21**, plugin Compose **2.2.21**.
+- `compileSdk = 36`, `targetSdk = 36`, `minSdk = 26` (necesario para `NotificationChannel` y el comportamiento moderno de FGS).
+- Compose BOM **2025.09.01** (UI, Foundation, Material 3), Activity Compose **1.11.0**, Lifecycle **2.9.4**, Core KTX **1.17.0**, Material Icons Core **1.7.8**, Coroutines **1.10.2**.
+- `terminal-view-v0.118.3.aar` + `terminal-emulator-v0.118.3.aar` en `app/libs/` (Apache-2.0; la segunda con `libtermux.so` 16 KB-aligned recompilado con NDK r29; `androidx.annotation` llega ya por AndroidX).
+- `org.apache.commons:commons-compress:1.27.1`, `org.tukaani:xz:1.10`.
+- JUnit **4.13.2** (tests JVM).
+
+### 10.2 Permisos
+
+| Permiso | Tipo | Uso |
+| --- | --- | --- |
+| `INTERNET` | normal | Descargas y agentes |
+| `RECEIVE_BOOT_COMPLETED` | normal | `BootReceiver` |
+| `FOREGROUND_SERVICE` | normal | Servicio |
+| `FOREGROUND_SERVICE_SPECIAL_USE` | normal | Tipo del servicio |
+| `POST_NOTIFICATIONS` | runtime (33+) | Notificación del servicio |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | normal | Abrir el diálogo de exención |
+
+`androidx.core` añade automáticamente `dev.flatworm.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (permiso propio de la app, sin privilegio).
+
+### 10.3 Manifiesto (resumen)
+
+- `MainActivity`: `exported=true`, `launchMode=singleTask`, `windowSoftInputMode=adjustResize`; edge-to-edge con `enableEdgeToEdge` y barras oscuras.
+- `BootReceiver`: `exported=true` con filtro `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, `MY_PACKAGE_REPLACED`.
+- `FlatwormForegroundService`: `exported=false`, `foregroundServiceType=specialUse`.
+- `allowBackup=false` (el rootfs puede ser grande y contiene credenciales de agentes), `usesCleartextTraffic=false`.
+- `packaging.jniLibs.useLegacyPackaging = true` → `extractNativeLibs=true` en el manifiesto fusionado.
+
+---
+
+## 11. Limitaciones reales
+
+### De Android / SELinux / W^X
+- **W^X:** una app `targetSdk >= 29` no puede ejecutar archivos de su directorio de datos; por eso proot y su loader son `lib*.so` en `nativeLibraryDir` y el loader ejecuta a los invitados. Si el loader no está o la ABI no coincide, `checkHealth()` devuelve `Broken`.
+- **Páginas de 16 KB (Android 15+):** `libproot.so` / `libproot-loader.so` (NDK r29) y el `libtermux.so` recompilado tienen sus segmentos LOAD de 64 bits alineados a 16 KB. En ABIs de 32 bits la alineación es de 4 KB, que es lo que usan esos dispositivos.
+- Algunos fabricantes restringen `ptrace`/seccomp en sus kernels; proot depende de `ptrace`. No hay garantía universal. (El binario incluye el soporte de seccomp de Termux; si un dispositivo concreto falla, el síntoma es un `Broken` con el error de proot).
+- SELinux y el kernel siguen aplicando sus reglas: `protected_hardlinks` impide hardlinks reales (de ahí `--link2symlink`), `hidepid=2` oculta procesos de otros UID en `/proc`, y `link()` sigue prohibido para sockets (`ssh` ControlMaster no funciona).
+- El *force-stop* del usuario desactiva el arranque automático hasta la siguiente apertura.
+- El LMK puede matar el proceso aunque haya FGS; las sesiones de terminal y los agentes en marcha se pierden (el rootfs, los proyectos y la configuración no).
+
+### De proot / Linux invitado
+- proot es una capa de espacio de usuario: no hay namespaces reales ni montajes reales; es aislamiento de conveniencia, no una frontera de seguridad frente a código malicioso que escape de sus syscalls interceptados.
+- Syscalls modernos pueden fallar: Alpine ≥ 3.23 (`execveat` de apk-tools 3) queda excluida; algunas apps con io_uring, seccomp propio o `clone3` pueden no arrancar.
+- Debian no tiene imagen `i386` en el índice LXC: en `x86` de 32 bits solo Alpine. En `armeabi-v7a` Debian usa `armhf`.
+- Alpine usa musl: Antigravity CLI exige glibc y no está disponible; otros instaladores oficiales pueden caer al método npm como alternativa.
+- Los agentes se descargan de sus servidores oficiales; Flatworm no fija versiones de agentes ni asume responsabilidad sobre sus scripts. El primer arranque necesita red.
+- Los binarios de proot incluidos provienen de un build de terceros (`ahmed-alnassif/proot`, release fijado y verificado por SHA-256 en `scripts/fetch-proot.sh`).
+
+### De la app
+- Un agente solo se lanza desde el menú `+` si el último sondeo lo dio por `INSTALLED`; si el binario se rompe después, la pestaña caerá a bash y el siguiente sondeo lo marcará `UNUSABLE`.
+- El modo línea no implementa bracketed paste; el historial de scrollback no se persiste entre procesos.
+- El reaper cierra sesiones tras 1 h sin abrir el proyecto; no hay opción para desactivarlo desde la UI.
+- Las pruebas en dispositivo físico están pendientes (ver README, «Verificación realizada»).
+
+---
+
+## 12. Flujo de datos de una instalación
+
+```
+SetupScreen ── Instalar ──► ViewModel.install()
+  └─ EnvironmentManager.installFresh(distro, abi, agentIds)   [Mutex]
+       ├─ RootfsInstaller.installBase()
+       │    ├─ Download     (Alpine mirror / LXC index + rootfs.tar.xz)
+       │    ├─ Extract      (TarExtractor seguro)
+       │    ├─ Configure    (DNS, apt/apk, profile.d, probe.sh, puntos de montaje)
+       │    ├─ BasePackages (apt-get / apk add con fallback de mirrors)
+       │    └─ writeMarker(install.properties)
+       └─ por cada agente seleccionado
+            ├─ AgentManager.install(): estrategia → comando → probeOne()
+            └─ InstallStep.Agent(INSTALLING | VERIFYING | INSTALLED | FAILED)
+  ◄── InstallSummary(installedAgents, failedAgents, statuses)
+ViewModel: environment=READY, screen=Projects, agents=statuses, aviso si fallos
+            → refreshProjects(), refreshEnvironmentInfo(), syncServiceStart()
+```
+
+Cualquier excepción o cancelación en `installBase` ejecuta `wipeSync()` bajo `NonCancellable`: nunca queda un rootfs a medias con marcador.
+
+---
+
+## 13. Verificación
+
+- **Tests JVM** (`./gradlew testDebugUnitTest`): 21 tests; 2 de ellos (`RealRootfsExtractionCheck`) se saltan salvo que se definan `FLATWORM_TEST_ALPINE_TARBALL` y `FLATWORM_TEST_DEBIAN_TARBALL`. Cubren reglas de nombres, tabla de ABIs, codificación de teclas, parser `FW_PROBE`, extracción tar.gz/tar.xz con symlinks/hardlinks y protección frente a traversal/symlinks maliciosos.
+- **Extracción real:** `alpine-minirootfs-3.22.5-aarch64.tar.gz` y `debian bookworm arm64 rootfs.tar.xz` extraídos con `TarExtractor` (checks opt-in en verde).
+- **Simulación de bootstrap en host x86_64 con proot estático:** `apk add` con la lista exacta de Alpine 3.22.5 (75 paquetes, OK), `apt-get update && apt-get install` con la lista exacta de Debian bookworm (OK), PATH de login con el snippet de `profile.d`, y `fw_probe` detectando `OK`, `UNUSABLE`, `MISSING` y enlazando el binario versionado de Claude.
+- **Compilación:** `./gradlew assembleDebug` produce `app/build/outputs/apk/debug/app-debug.apk` (~12,8 MB) con `libproot*.so` y `libtermux.so` para las cuatro ABIs.
+- **CI:** `.github/workflows/android.yml` (tests + APK + artefacto; release en tags `v*`).
