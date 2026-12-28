@@ -9,25 +9,25 @@ Flatworm es una app Android (Kotlin + Jetpack Compose) que ejecuta un Linux lige
 - `applicationId` / `namespace`: `dev.flatworm.app`
 - `compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`
 - Gradle **8.14.3** · AGP **8.13.2** · Kotlin **2.2.21** · Compose BOM **2025.09.01** · JDK 17
-- Versión actual: `0.1.0` (`versionCode = 1`)
+- Versión actual: `0.1.3` (`versionCode = 4`). Historial de releases: `v0.1.0` (inicial), `v0.1.1` (auditoría), `v0.1.2` (icono + intento Alpine), `v0.1.3` (fix real de Alpine).
 
 ## 1. Estado actual (handoff)
 
 **Fecha:** 2026-12-27.
 
 - **Repo git local** en `~/Documents/flatworm`, rama `main`. Commits: `a811219` (código inicial 0.1.0), `755ec9a` (`AGENTS.md`), `9f8bdc1` y `8ab4100` (workflow CI + release), `bc35bda` (docs CI/release) y el commit de auditoría `v0.1.1` (ver `git log`).
-- **Repo GitHub:** <https://github.com/sexohub/flatworm> (público), remoto `origin` configurado, rama `main` y tag `v0.1.0` publicados. El workflow vive en `.github/workflows/android.yml`. Detalles de publicación y de cómo subir cambios en §9.
-- **CI y release:** `Android CI` en verde en `main` y en los tags `v0.1.0`, `v0.1.1` y `v0.1.2`. Releases publicados con el APK debug (~12,8 MB): <https://github.com/sexohub/flatworm/releases> (`app-debug.apk`, descargable sin autenticación). El job `release` hace checkout, descarga el artefacto y usa `gh release create/upload` con `GITHUB_TOKEN`.
+- **Repo GitHub:** <https://github.com/sexohub/flatworm> (público), remoto `origin` configurado, rama `main` y tags `v0.1.0`…`v0.1.3` publicados. El workflow vive en `.github/workflows/android.yml`. Detalles de publicación y de cómo subir cambios en §9.
+- **CI y release:** `Android CI` en verde en `main` y en los tags `v0.1.0`, `v0.1.1`, `v0.1.2` y `v0.1.3`. Releases publicados con el APK debug (~13,4 MB): <https://github.com/sexohub/flatworm/releases> (`app-debug.apk`, descargable sin autenticación). El job `release` hace checkout, descarga el artefacto y usa `gh release create/upload` con `GITHUB_TOKEN`.
 - **Última auditoría (v0.1.1):** corregidos 9 fallos reales — (1) crear proyecto no abría su terminal por una carrera con la lista cacheada; (2) extracción/configuración del rootfs en el hilo principal (riesgo de ANR); (3) cerrar una sesión aún no inicializada podía hacer `Os.kill(0, SIGKILL)` y matar el proceso de la app; (4) el reaper podía cerrar sesiones al instante tras dejar una terminal abierta >1 h; (5) contador de sesiones obsoleto en la lista; (6) cancelar/fallar durante la fase de agentes dejaba el rootfs base válido en disco pero la UI decía «no instalado»; (7) renombrar solo mayúsculas/minúsculas fallaba en almacenamiento externo case-insensitive; (8) números de pestaña duplicados tras cerrar una pestaña intermedia; (9) fugas de entradas en `lastViewedAt`. Detalle en el mensaje del commit de auditoría.
-- **Último arreglo (v0.1.2):**
+- **Últimos cambios (v0.1.2 y v0.1.3):**
   - **Icono:** la imagen del gusano de plastilina que aportó el usuario se usa tal cual como icono adaptativo: `res/drawable-nodpi/ic_launcher_foreground.png` (864×864; la imagen recortada al cuadrado azul ocupa la zona visible de 72dp dentro del lienzo de 108dp, con las esquinas negras originales rellenas del azul de fondo) + `@color/ic_launcher_bg` (`#2F87A0`) como background. Sin capas generadas ni monochrome. `docs/icon/ic_launcher_512.png` es la vista 512 para tienda/README.
-  - **Instalación Alpine fallaba en móvil real:** `apk add` instalaba los 91 paquetes pero devolvía «1 error» (un script post-install de apk falla bajo proot en Android y apk marca el paquete como `broken`, haciendo fallar también los reintentos con otros mirrors). Ahora Alpine se instala con `apk add --no-cache --no-progress --no-scripts` y `postConfigureAlpine()` hace a mano lo necesario (actualizar certificados CA, registrar `/bin/bash` en `/etc/shells`, comprobar bash). Además el panel de error de Setup muestra las últimas líneas del log para diagnosticar.
-  - **Pendiente de confirmar en dispositivo:** reintentar Alpine con v0.1.2; si falla, el log visible en el panel de error dirá exactamente qué step falló.
+  - **Instalación Alpine fallaba en móvil real (causa real encontrada en v0.1.3):** `apk add` instalaba los 91 paquetes pero devolvía «1 error; 164 MiB in 91 packages». La v0.1.2 probó `--no-scripts` + `postConfigureAlpine()` sin éxito. La causa real es que el paquete `unzip` de Alpine trae un **hardlink** (`usr/bin/zipinfo` → `usr/bin/unzip`) y Android bloquea `link()` dentro del almacenamiento de la app; sin la extensión `--link2symlink` de proot, `apk` marca `unzip` como `broken_files`, cuenta 1 error y los reintentos con otros mirrors fallan igual. **Fix v0.1.3:** `Distro.ALPINE.prootArgs = ["--link2symlink"]` (igual que Debian, que además usa `-L`), y se revirtió `--no-scripts`/`postConfigureAlpine()` para que los scripts normales de apk se ejecuten. Se mantiene el panel de error con log visible y el detalle combinado stdout+stderr. Nuevo test `DistroTest` (ambas distros deben pasar `--link2symlink`).
+  - **Pendiente de confirmar en dispositivo:** reintentar Alpine con v0.1.3.
 - **Última verificación local (en verde):**
   - `./gradlew clean testDebugUnitTest assembleDebug lintDebug` → `BUILD SUCCESSFUL`.
-  - **21 tests** JVM: 19 se ejecutan siempre, 2 (`RealRootfsExtractionCheck`) se saltan salvo que se pasen los tarballs por variables de entorno.
+  - **23 tests** JVM: 21 se ejecutan siempre, 2 (`RealRootfsExtractionCheck`) se saltan salvo que se pasen los tarballs por variables de entorno.
   - `lintDebug`: **0 errores**, 29 warnings (ninguno bloqueante; la mayoría son «versión más nueva disponible» y sugerencias KTX).
-  - APK debug ≈ **12,8 MB** en `app/build/outputs/apk/debug/app-debug.apk`.
+  - APK debug ≈ **13,4 MB** en `app/build/outputs/apk/debug/app-debug.apk` (incluye el icono PNG nuevo).
 - **Validado fuera de un Android real:**
   - `TarExtractor` extrae correctamente `alpine-minirootfs-3.22.5-aarch64.tar.gz` y Debian bookworm arm64 de Linux Containers (checks opt-in en verde).
   - Simulación en host x86_64 con proot estático sobre rootfs x86_64:
@@ -98,7 +98,7 @@ wget -O debian.tar.xz https://images.linuxcontainers.org/images/debian/bookworm/
 | 2 | **El sondeo en vivo es la única verdad** para «agente instalado» y «entorno listo». Nunca confiar en el código de salida de un instalador ni en archivos de estado. | Installers que devuelven 0 sin dejar binario; binarios glibc que existen pero no corren en Alpine; `/etc/profile` pisa `PATH`. | `agents/AgentManager.kt`, `assets/guest/.../probe.sh`, `linux/EnvironmentManager.kt:checkHealth` |
 | 3 | **proot y su loader son `lib*.so` en `jniLibs`** (`useLegacyPackaging=true`, `extractNativeLibs=true`) y se lanzan desde `nativeLibraryDir` con `PROOT_LOADER`. | W^X de Android 10+: `execve()` sobre archivos de datos de la app está bloqueado con `targetSdk >= 29`. | `app/build.gradle.kts`, `linux/RootfsPaths.kt`, `ProotLauncher.kt` |
 | 4 | **`/root` vive en el rootfs privado**; solo `projectsDir` se monta en `/root/projects` (además de `/dev`, `/proc`, `/sys`, `/tmp`). | Los binarios de agentes deben quedar en almacenamiento ejecutable; el almacenamiento externo es `noexec` y está expuesto a MTP. | `linux/RootfsPaths.kt`, `ProotLauncher.oneShotCommand` |
-| 5 | **Alpine queda fijado en 3.22.x** (constantes `ALPINE_VERSION`/`ALPINE_BRANCH`). | Alpine ≥ 3.23 trae apk-tools 3, que usa `execveat()` de forma incompatible con proot: `apk add` falla. | `linux/RootfsInstaller.kt` |
+| 5 | **Alpine queda fijado en 3.22.x** (constantes `ALPINE_VERSION`/`ALPINE_BRANCH`) y **ambas distros pasan `--link2symlink` a proot** (Debian además `-L`). | Alpine ≥ 3.23 trae apk-tools 3, que usa `execveat()` de forma incompatible con proot. Android bloquea `link()` en almacenamiento de la app: sin `--link2symlink`, el hardlink `zipinfo→unzip` del paquete `unzip` hace fallar `apk add` con «1 error» y `dpkg` falla igual. | `linux/Distro.kt`, `linux/RootfsInstaller.kt` |
 | 6 | **Debian sale del índice LXC** (`images.linuxcontainers.org`), release `bookworm`. En `x86` (32 bits) no hay Debian: solo Alpine. | Es la fuente que funciona con proot y trae imágenes por arquitectura; no inventar URLs. | `RootfsInstaller.debianUrls`, `linux/DeviceArch.kt`, `linux/Distro.kt` |
 | 7 | **PATH en tres capas:** entorno de proot (`GUEST_PATH`, `NPM_CONFIG_PREFIX=/usr/local`), perfil de login (`profile.d` + `.bash_profile` + bloque `# >>> flatworm >>>` en `.profile`/`.bashrc`) y enlaces en `/root/.local/bin`; los agentes se lanzan por **ruta absoluta resuelta**. | Los instaladores oficiales escriben en `~/.local/bin`, `~/.opencode/bin`, `~/.grok/bin`; `bash -l` reconstruye `PATH`. | `ProotLauncher.GUEST_PATH`, `linux/GuestBootstrap.kt`, `assets/guest/etc/profile.d/10-flatworm-path.sh`, `AgentManager.linkIntoLocalBin`, `TerminalLaunch.Agent` |
 | 8 | **`TarExtractor` nunca escribe fuera del destino ni sigue symlinks**; todo borrado usa `deleteTreeNoFollow`. | Rootfs y proyectos pueden contener symlinks; un `bin -> /usr/bin` o un enlace de un agente al rootfs no deben escapar ni borrar de más. | `linux/TarExtractor.kt`, `util/FileOps.kt` |
@@ -204,7 +204,7 @@ $NDK/i686-linux-android26-clang    -shared -fPIC -O2 -o x86.so termux.c -llog
 - Ficheros de configuración post-extracción (DNS, apt, apk, puntos de montaje) → `RootfsInstaller.configure()`.
 - Perfil de PATH, probe, `.bash_profile` → `linux/GuestBootstrap.kt` y `app/src/main/assets/guest/**` (si cambias el asset, se copia solo al extraer y en cada `ensure()`; no hace falta cambiar Kotlin).
 - Reejecuta la simulación con proot en host si tocas listas de paquetes (ver §8) y actualiza `docs/ARQUITECTURA.md` §5.4.
-- **Alpine instala con `--no-scripts`:** los scripts post-install/trigger de apk no se ejecutan en el bootstrap. Si añades un paquete base que necesite un paso de post-instalación (como `ca-certificates` o `bash`), añádelo a `postConfigureAlpine()` en `RootfsInstaller.kt`. No vuelvas a activar los scripts sin probar el Setup Alpine en un dispositivo real.
+- **Alpine necesita `--link2symlink` en proot:** Android bloquea `link()` en el almacenamiento de la app. Cualquier paquete con hardlinks (p. ej. `unzip` → `zipinfo`) falla al instalarse sin esa extensión y `apk` devuelve «1 error». No la quites de `Distro.ALPINE.prootArgs`. Al añadir paquetes base nuevos, comprueba que no rompan la instalación en dispositivo; ampliar `DistroTest` si tocas los flags.
 
 ## 6. Flujos críticos (para depurar)
 
@@ -282,7 +282,7 @@ git add -A && git commit -m "feat: ..."
 git push -u origin feat/mi-cambio        # abre PR si quieres; Actions corre en el PR
 # tras merge a main:
 git switch main && git pull
-git tag -a v0.1.2 -m "Flatworm 0.1.2" && git push origin v0.1.2   # build + GitHub Release con APK
+git tag -a v0.1.3 -m "Flatworm 0.1.3" && git push origin v0.1.3   # build + GitHub Release con APK
 ```
 
 - El workflow `Android CI` se dispara en push a `main`/`master`, en PR, en `workflow_dispatch` y en tags `v*`. En los tags, el job `release` (con `permissions: contents: write`) descarga el artefacto y crea/actualiza el Release usando `gh` CLI con `github.token`; no hace falta ningún secreto extra.
@@ -296,7 +296,7 @@ git tag -a v0.1.2 -m "Flatworm 0.1.2" && git push origin v0.1.2   # build + GitH
 
 - **`targetSdk 36` + `PROOT_LOADER`** en lugar de bajar a `targetSdk 28`: mantiene la app moderna sin renunciar a ejecutar binarios invitados (W^X se resuelve ejecutando proot/loader desde `nativeLibraryDir`).
 - **Alpine 3.22.5 fijado** por la incompatibilidad de apk-tools 3 con proot (`execveat`).
-- **Debian 12 bookworm vía LXC** con `--link2symlink -L` y apt sin sandbox de usuario: probado en el ecosistema Kai/proot para perfiles de trabajo Android.
+- **Debian 12 bookworm vía LXC** con `--link2symlink -L` y apt sin sandbox de usuario: probado en el ecosistema Kai/proot para perfiles de trabajo Android. **Alpine también usa `--link2symlink`** por el hardlink de `unzip` (descubierto en dispositivo real en v0.1.3).
 - **AAR de Termux vendorizadas y `libtermux.so` recompilado**: 16 KB alignment + builds reproducibles sin JitPack.
 - **`ForegroundService` de tipo `specialUse`**: sobrevive a la prohibición de Android 15 de lanzar `dataSync` desde `BOOT_COMPLETED`.
 - **Sesiones PTY en el contenedor de la Application** (no en el ViewModel): rotación y navegación no las matan; el reaper de 1 h evita acumular proot+shell.

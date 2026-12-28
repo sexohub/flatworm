@@ -9,7 +9,7 @@
 
 > Estado: **beta**. El APK se compila con Gradle 8.14.3 / AGP 8.13.2 / Kotlin 2.2.21 y Android SDK 36 (minSdk 26).
 >
-> **Descargar APK:** [última release](https://github.com/sexohub/flatworm/releases/latest) (`app-debug.apk`, ~12,8 MB).
+> **Descargar APK:** [última release](https://github.com/sexohub/flatworm/releases/latest) (`app-debug.apk`, ~13,4 MB).
 
 ---
 
@@ -111,7 +111,7 @@ FLATWORM_TEST_DEBIAN_TARBALL=/ruta/debian-bookworm-arm64-rootfs.tar.xz \
 
 ## Verificación realizada
 
-- `./gradlew testDebugUnitTest`: 21 tests JVM (reglas de nombres, ABIs, claves xterm, parser del probe, extracción tar.gz/tar.xz con symlinks/hardlinks/traversal, y 2 checks opt-in).
+- `./gradlew testDebugUnitTest`: 23 tests JVM (reglas de nombres, ABIs, claves xterm, parser del probe, extracción tar.gz/tar.xz con symlinks/hardlinks/traversal, flags de proot por distro y 2 checks opt-in).
 - Extracción real de `alpine-minirootfs-3.22.5-aarch64.tar.gz` y del rootfs Debian bookworm arm64 de Linux Containers con `TarExtractor` (2/2 checks opt-in en verde).
 - Simulación en host con proot x86_64 estático sobre los mismos rootfs (x86_64): `apk add` con la lista exacta de Alpine, `apt-get update && apt-get install` con la lista exacta de Debian, perfil de PATH de login y `fw_probe` (detecta OK / MISSING / UNUSABLE y enlaza el binario versionado de Claude).
 - **Pendiente de probar en dispositivo físico**: el APK no se ha ejecutado en un Android real en este entorno (requiere instalar el APK y tener red). Los binarios de proot son los del release Android `v26.10.08-a179d3e` (Termux fork, NDK r29) empaquetados como `lib*.so`.

@@ -133,7 +133,7 @@ Empaquetado: `packaging.jniLibs.useLegacyPackaging = true` → `extractNativeLib
 
 ```
 <prootPath>
-  [--link2symlink -L]                         # solo Debian (ver 5.4)
+  [--link2symlink] [-L en Debian]              # ambas distros (ver 5.4)
   --kill-on-exit
   --rootfs=<filesDir>/linux/rootfs
   --bind=/dev --bind=/proc --bind=/sys
@@ -185,7 +185,7 @@ El doble entorno es intencionado: proot necesita sus variables en su propio proc
 `bash ca-certificates curl wget git python3 py3-pip tar xz unzip zip coreutils findutils procps-ng jq ripgrep less nano ncurses-terminfo-base openssh-client-default nodejs npm gcompat`
 
 - `openssh-client-default` es el paquete real de Alpine 3.22 que provee `ssh`/`scp` (el nombre virtual es `openssh-client`).
-- **Por qué `--no-scripts`:** en un móvil real `apk add` instalaba los 91 paquetes pero terminaba con «1 error»: un script post-install de apk falla bajo proot en Android y apk marca el paquete como `broken`, de modo que los reintentos con otros mirrors también fallan aunque los paquetes ya estén. El bootstrap instala con `--no-scripts` y `RootfsInstaller.postConfigureAlpine()` hace a mano lo que necesitan los paquetes base: ejecuta `update-ca-certificates`, asegura el bundle `/etc/ssl/certs/ca-certificates.crt`, registra `/bin/bash` en `/etc/shells` y comprueba que bash arranca. Los triggers de apk no son necesarios para el bootstrap (los enlaces de applets de busybox ya vienen en el minirootfs).
+- **Por qué Alpine también usa `--link2symlink`:** en un móvil real `apk add` instalaba los 91 paquetes pero terminaba con «1 error; 164 MiB in 91 packages». El paquete `unzip` de Alpine contiene un hardlink (`usr/bin/zipinfo` → `usr/bin/unzip`); Android bloquea `link()` en el almacenamiento de la app, así que sin la extensión de proot `apk` marca `unzip` como `broken_files`, cuenta 1 error y los reintentos con otros mirrors fallan igual. Con `--link2symlink` proot emula el hardlink como symlink. Debian necesita además `-L` por dpkg/apt.
 - Node.js/npm se instala en Alpine siempre y en Debian **solo cuando un agente lo necesita**: `AgentManager` antepone un guard a cada comando `npm …` que instala `nodejs npm` si faltan.
 - El bootstrap se ejecuta con `/bin/sh -c` (`loginShell = false`) hasta que bash existe; luego `GuestBootstrap.ensure()` y se escribe el marcador.
 
@@ -458,9 +458,9 @@ Cualquier excepción o cancelación en `installBase` ejecuta `wipeSync()` bajo `
 
 ## 13. Verificación
 
-- **Tests JVM** (`./gradlew testDebugUnitTest`): 21 tests; 2 de ellos (`RealRootfsExtractionCheck`) se saltan salvo que se definan `FLATWORM_TEST_ALPINE_TARBALL` y `FLATWORM_TEST_DEBIAN_TARBALL`. Cubren reglas de nombres, tabla de ABIs, codificación de teclas, parser `FW_PROBE`, extracción tar.gz/tar.xz con symlinks/hardlinks y protección frente a traversal/symlinks maliciosos.
+- **Tests JVM** (`./gradlew testDebugUnitTest`): 23 tests (21 se ejecutan siempre); 2 (`RealRootfsExtractionCheck`) se saltan salvo que se definan `FLATWORM_TEST_ALPINE_TARBALL` y `FLATWORM_TEST_DEBIAN_TARBALL`. Cubren reglas de nombres, tabla de ABIs, codificación de teclas, parser `FW_PROBE`, extracción tar.gz/tar.xz con symlinks/hardlinks, protección frente a traversal/symlinks maliciosos y flags de proot por distro (`DistroTest`).
 - **Extracción real:** `alpine-minirootfs-3.22.5-aarch64.tar.gz` y `debian bookworm arm64 rootfs.tar.xz` extraídos con `TarExtractor` (checks opt-in en verde).
-- **Simulación de bootstrap en host x86_64 con proot estático:** `apk add --no-cache --no-progress --no-scripts` con la lista exacta de Alpine 3.22.5 + `postConfigureAlpine()` (91 paquetes, OK; HTTPS con curl verificado), `apt-get update && apt-get install` con la lista exacta de Debian bookworm (OK), PATH de login con el snippet de `profile.d`, y `fw_probe` detectando `OK`, `UNUSABLE`, `MISSING` y enlazando el binario versionado de Claude.
-- **Dispositivo real (v0.1.1 → v0.1.2):** el Setup Alpine falló en un móvil Android con «1 error; 164 MiB in 91 packages» (script post-install de apk bajo proot); corregido en v0.1.2 con `--no-scripts` + `postConfigureAlpine()`. Pendiente de confirmar el Setup completo en dispositivo.
+- **Simulación de bootstrap en host x86_64 con proot estático:** `apk add --no-cache --no-progress` con la lista exacta de Alpine 3.22.5 (91 paquetes, OK; HTTPS con curl verificado), `apt-get update && apt-get install` con la lista exacta de Debian bookworm (OK), PATH de login con el snippet de `profile.d`, y `fw_probe` detectando `OK`, `UNUSABLE`, `MISSING` y enlazando el binario versionado de Claude. Un barrido de los 91 `.apk` descargados encontró un único hardlink en todo el conjunto: `unzip` (`usr/bin/zipinfo` → `usr/bin/unzip`).
+- **Dispositivo real (v0.1.1 → v0.1.3):** el Setup Alpine falló en un móvil Android con «1 error; 164 MiB in 91 packages». La v0.1.2 probó `--no-scripts` sin éxito; la causa real era el hardlink de `unzip` sin `--link2symlink` en proot. Corregido en v0.1.3 añadiendo `--link2symlink` a `Distro.ALPINE.prootArgs` y revirtiendo `--no-scripts`. Pendiente de confirmar el Setup completo en dispositivo.
 - **Compilación:** `./gradlew assembleDebug` produce `app/build/outputs/apk/debug/app-debug.apk` (~12,8 MB) con `libproot*.so` y `libtermux.so` para las cuatro ABIs.
 - **CI:** `.github/workflows/android.yml` (tests + APK + artefacto; release en tags `v*`).

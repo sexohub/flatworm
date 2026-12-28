@@ -31,14 +31,17 @@ enum class Distro(
 
     /**
      * Extra proot flags this distribution needs.
-     * - `--link2symlink`: dpkg/npm unpack with hardlinks, which Android refuses
-     *   inside app storage; proot emulates them with symlinks.
-     * - `-L`: companion lstat fix for the same emulation (needed by apt/dpkg).
+     * - `--link2symlink`: Android refuses `link()` inside app storage, so any
+     *   hardlink in a package must be emulated with a symlink by proot. Both
+     *   distros need it: Alpine's `unzip` package hardlinks `zipinfo` to
+     *   `unzip` (without the flag `apk add` fails with "1 error"), and dpkg/npm
+     *   unpack plenty of hardlinks on Debian.
+     * - `-L`: companion lstat size fix for the emulation (needed by apt/dpkg).
      */
     val prootArgs: List<String>
         get() = when (this) {
             DEBIAN -> listOf("--link2symlink", "-L")
-            ALPINE -> emptyList()
+            ALPINE -> listOf("--link2symlink")
         }
 
     /** Packages installed as part of setup, before any agent. */
