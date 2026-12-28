@@ -2,6 +2,7 @@ package dev.flatworm.app.ui.terminal
 
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,13 +34,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -62,10 +59,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -472,6 +476,22 @@ private fun ExitedSessionBanner(modifier: Modifier = Modifier, onClose: () -> Un
     }
 }
 
+// Kai-Build-like key row: neutral gray keys on a near-black bar, a single
+// deep-green Enter, flat fills (no outlines) and ~38dp caps.
+private val KeyRowBackground = Color(0xFF151515)
+private val KeyRowTopLine = Color(0xFF242424)
+private val KeyBackground = Color(0xFF262626)
+private val KeyBackgroundDisabled = Color(0xFF1E1E1E)
+private val KeyBackgroundActive = Color(0xFF333333)
+private val KeyForeground = Color(0xFFD2D2D2)
+private val KeyForegroundDisabled = Color(0xFF6E6E6E)
+private val KeyDividerColor = Color(0xFF2E2E2E)
+private val EnterBackground = Color(0xFF184A1C)
+private val EnterBackgroundDisabled = Color(0xFF1C2A1E)
+private val EnterForeground = Color(0xFFF2F6F2)
+
+private enum class ArrowDirection { LEFT, UP, DOWN, RIGHT }
+
 @Composable
 private fun TerminalKeyRow(
     enabled: Boolean,
@@ -480,50 +500,79 @@ private fun TerminalKeyRow(
     onToggleLineMode: () -> Unit,
     onKey: (SpecialKey) -> Unit,
 ) {
-    Surface(color = Surface1, border = androidx.compose.foundation.BorderStroke(1.dp, Border)) {
+    Column(modifier = Modifier.fillMaxWidth().background(KeyRowBackground)) {
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(KeyRowTopLine))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Order ranked like Kai Build: Ctrl, Esc, Tab and the four arrows
-            // first; Alt trails. Enter and the input-mode key stay pinned right.
+            // Ranked like Kai Build: Ctrl, Esc, Tab and the four arrows first;
+            // Alt trails after the second divider.
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 KeyCap(label = "ctrl", active = modifiers.ctrl, enabled = enabled, onClick = modifiers::toggleCtrl)
                 KeyCap(label = "esc", enabled = enabled, onClick = { onKey(SpecialKey.ESC) })
                 KeyCap(label = "tab", enabled = enabled, onClick = { onKey(SpecialKey.TAB) })
                 KeyDivider()
-                KeyCap(icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Izquierda", enabled = enabled, onClick = { onKey(SpecialKey.LEFT) })
-                KeyCap(icon = Icons.Default.KeyboardArrowDown, contentDescription = "Abajo", enabled = enabled, onClick = { onKey(SpecialKey.DOWN) })
-                KeyCap(icon = Icons.Default.KeyboardArrowUp, contentDescription = "Arriba", enabled = enabled, onClick = { onKey(SpecialKey.UP) })
-                KeyCap(icon = Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Derecha", enabled = enabled, onClick = { onKey(SpecialKey.RIGHT) })
+                ArrowKey(ArrowDirection.LEFT, "Izquierda", enabled) { onKey(SpecialKey.LEFT) }
+                ArrowKey(ArrowDirection.UP, "Arriba", enabled) { onKey(SpecialKey.UP) }
+                ArrowKey(ArrowDirection.DOWN, "Abajo", enabled) { onKey(SpecialKey.DOWN) }
+                ArrowKey(ArrowDirection.RIGHT, "Derecha", enabled) { onKey(SpecialKey.RIGHT) }
                 KeyDivider()
                 KeyCap(label = "alt", active = modifiers.alt, enabled = enabled, onClick = modifiers::toggleAlt)
             }
-            Spacer(Modifier.width(6.dp))
-            KeyCap(
-                label = "↵",
-                enabled = enabled,
-                primary = true,
-                minWidth = 48.dp,
-                onClick = { onKey(SpecialKey.ENTER) },
-            )
-            Spacer(Modifier.width(5.dp))
-            KeyCap(
-                icon = Icons.Default.Edit,
-                contentDescription = if (lineMode) "Volver al teclado del terminal" else "Modo línea",
-                active = lineMode,
-                enabled = true,
-                onClick = onToggleLineMode,
-            )
+            Spacer(Modifier.width(7.dp))
+            ModeKey(active = lineMode, onClick = onToggleLineMode)
+            Spacer(Modifier.width(7.dp))
+            EnterKey(enabled = enabled, onClick = { onKey(SpecialKey.ENTER) })
         }
+    }
+}
+
+@Composable
+private fun KeyCap(
+    label: String,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(9.dp)
+    val background = when {
+        !enabled -> KeyBackgroundDisabled
+        active -> KeyBackgroundActive
+        else -> KeyBackground
+    }
+    val foreground = when {
+        !enabled -> KeyForegroundDisabled
+        active -> Phosphor
+        else -> KeyForeground
+    }
+    Box(
+        modifier = Modifier
+            .height(38.dp)
+            .widthIn(min = 41.dp)
+            .clip(shape)
+            .background(background)
+            .then(if (active) Modifier.border(1.dp, Phosphor.copy(alpha = 0.55f), shape) else Modifier)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = foreground,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1,
+        )
     }
 }
 
@@ -531,60 +580,120 @@ private fun TerminalKeyRow(
 private fun KeyDivider() {
     Box(
         modifier = Modifier
-            .padding(horizontal = 1.dp)
             .width(1.dp)
-            .height(18.dp)
-            .background(BorderBright),
+            .height(20.dp)
+            .background(KeyDividerColor),
     )
 }
 
 @Composable
-private fun KeyCap(
-    label: String? = null,
-    icon: ImageVector? = null,
-    contentDescription: String? = null,
-    active: Boolean = false,
-    enabled: Boolean = true,
-    primary: Boolean = false,
-    minWidth: Dp = 36.dp,
-    onClick: () -> Unit,
-) {
-    val background = when {
-        primary && enabled -> Phosphor
-        primary -> Surface2
-        else -> Surface2
-    }
-    val foreground = when {
-        primary && enabled -> Color(0xFF07130B)
-        primary -> Muted.copy(alpha = 0.5f)
-        !enabled -> Muted.copy(alpha = 0.4f)
-        active -> Phosphor
-        else -> Ink.copy(alpha = 0.92f)
-    }
-    val shape = RoundedCornerShape(6.dp)
+private fun ArrowKey(direction: ArrowDirection, description: String, enabled: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
     Box(
         modifier = Modifier
-            .height(34.dp)
-            .widthIn(min = minWidth)
+            .size(width = 41.dp, height = 38.dp)
             .clip(shape)
-            .background(background)
-            .border(1.dp, if (active) Phosphor.copy(alpha = 0.65f) else Border, shape)
+            .background(if (enabled) KeyBackground else KeyBackgroundDisabled)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 9.dp),
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = contentDescription, tint = foreground, modifier = Modifier.size(18.dp))
-        } else {
-            Text(
-                text = label.orEmpty(),
-                color = foreground,
-                fontFamily = FontFamily.Monospace,
-                fontSize = if (primary) 17.sp else 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
+        ArrowGlyph(
+            direction = direction,
+            color = if (enabled) KeyForeground else KeyForegroundDisabled,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/** Thick line arrow with a tail (Kai's arrows are ← ↑ ↓ →, not chevrons). */
+@Composable
+private fun ArrowGlyph(direction: ArrowDirection, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = 2.2.dp.toPx()
+        when (direction) {
+            ArrowDirection.LEFT -> {
+                drawLine(color, Offset(w * 0.88f, h * 0.5f), Offset(w * 0.14f, h * 0.5f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.40f, h * 0.24f), Offset(w * 0.14f, h * 0.5f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.40f, h * 0.76f), Offset(w * 0.14f, h * 0.5f), stroke, StrokeCap.Round)
+            }
+            ArrowDirection.RIGHT -> {
+                drawLine(color, Offset(w * 0.12f, h * 0.5f), Offset(w * 0.86f, h * 0.5f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.60f, h * 0.24f), Offset(w * 0.86f, h * 0.5f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.60f, h * 0.76f), Offset(w * 0.86f, h * 0.5f), stroke, StrokeCap.Round)
+            }
+            ArrowDirection.UP -> {
+                drawLine(color, Offset(w * 0.5f, h * 0.88f), Offset(w * 0.5f, h * 0.14f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.24f, h * 0.40f), Offset(w * 0.5f, h * 0.14f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.76f, h * 0.40f), Offset(w * 0.5f, h * 0.14f), stroke, StrokeCap.Round)
+            }
+            ArrowDirection.DOWN -> {
+                drawLine(color, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.5f, h * 0.86f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.24f, h * 0.60f), Offset(w * 0.5f, h * 0.86f), stroke, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.76f, h * 0.60f), Offset(w * 0.5f, h * 0.86f), stroke, StrokeCap.Round)
+            }
         }
+    }
+}
+
+@Composable
+private fun ModeKey(active: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        modifier = Modifier
+            .size(width = 41.dp, height = 38.dp)
+            .clip(shape)
+            .background(if (active) KeyBackgroundActive else KeyBackground)
+            .then(if (active) Modifier.border(1.dp, Phosphor.copy(alpha = 0.55f), shape) else Modifier)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = if (active) "Volver al teclado del terminal" else "Modo línea" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Edit,
+            contentDescription = null,
+            tint = if (active) Phosphor else KeyForeground,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun EnterKey(enabled: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        modifier = Modifier
+            .size(width = 56.dp, height = 38.dp)
+            .clip(shape)
+            .background(if (enabled) EnterBackground else EnterBackgroundDisabled)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = "Enter" },
+        contentAlignment = Alignment.Center,
+    ) {
+        ReturnGlyph(
+            color = if (enabled) EnterForeground else KeyForegroundDisabled,
+            modifier = Modifier.size(width = 22.dp, height = 20.dp),
+        )
+    }
+}
+
+/** Return arrow (↵): stem down on the right and a left-pointing arrowhead. */
+@Composable
+private fun ReturnGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = 2.4.dp.toPx()
+        val path = Path().apply {
+            moveTo(w * 0.76f, h * 0.16f)
+            lineTo(w * 0.76f, h * 0.58f)
+            lineTo(w * 0.20f, h * 0.58f)
+        }
+        drawPath(path, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.40f, h * 0.36f), Offset(w * 0.19f, h * 0.58f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.40f, h * 0.80f), Offset(w * 0.19f, h * 0.58f), stroke, StrokeCap.Round)
     }
 }
 
