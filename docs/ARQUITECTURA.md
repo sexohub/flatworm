@@ -56,6 +56,7 @@ Un solo módulo Gradle (`:app`) con capas separadas por paquete. Cada borde es u
 | `ui` | Máquina de estados, acciones de usuario, diálogos, hoja de servicio | `FlatwormViewModel`, `FlatwormRoot`, `SetupScreen`, `ProjectsScreen`, `TerminalScreen`, `ServiceSheet` |
 | `linux` | Ciclo de vida del rootfs, proot, descarga/extracción, salud del entorno | `RootfsInstaller`, `ProotLauncher`, `TarExtractor`, `RootfsDownloader`, `GuestBootstrap`, `EnvironmentManager`, `Distro`, `DeviceArch`, `RootfsPaths` |
 | `agents` | Catálogo, instalación con estrategias, sondeo en vivo, enlaces | `AgentCatalog`, `AgentManager`, `AgentStatus` |
+| `opencode` | Servidor OpenCode V2 LAN (solo nightly): supervisión, red, locks, lógica pura y QR | `OpenCodeDaemonManager`, `WifiNetworkObserver`, `ServerLocks`, `OpenCodeServerLogic`, `QrCodeEncoder` |
 | `projects` | Listar/crear/renombrar/eliminar carpetas de proyecto | `ProjectStore`, `ProjectRules` |
 | `terminal` | Sesiones PTY, pestañas, codificación de teclas, vista Termux | `TerminalSessionManager`, `TerminalKeys`, `ComposeTerminal` |
 | `service` | Arranque en `BOOT_COMPLETED`, foreground service, estado y batería | `BootReceiver`, `FlatwormForegroundService`, `ServiceStatusRepository`, `Notifications`, `BatteryHelper` |
@@ -87,6 +88,8 @@ sealed interface Screen {
 - **`newTab(agentId?)`**, **`selectTab`**, **`requestCloseTab`** (confirma si hay proceso vivo), **`createProject`**, **`renameProject`**, **`deleteProject`**, **`uninstallEnvironment`**, **`setBootAutostart`**, etc. viven todos en el ViewModel y actualizan un único `MutableStateFlow<FlatwormUiState>`.
 
 La UI consume `state` con `collectAsStateWithLifecycle()`. Las noticias puntuales viajan en `state.notice` y se muestran con `SnackbarHost`.
+
+En nightly, el ViewModel colecciona además `OpenCodeDaemonManager.status` y `.pair` en `FlatwormUiState.openCodeServer` / `openCodePair`, siembra `openCodeAutostart` desde `Prefs` y expone `setOpenCodeAutostart`, `stopOpenCodeServer`, `generateOpenCodePair` y `postNotice`. La hoja de servicio muestra el panel `OpenCodeServerPanel` solo si `BuildConfig.NIGHTLY`; la estable no lo compone.
 
 ---
 
@@ -255,13 +258,16 @@ Se sondean **todos** los agentes del catálogo en una sola invocación de proot 
 
 | Agente | Debian (en orden) | Alpine (en orden) |
 | --- | --- | --- |
-| OpenCode | `curl -fsSL https://opencode.ai/install \| bash` → `npm install -g opencode-ai` | `npm install -g opencode-ai` → script oficial |
+| OpenCode (estable) | `curl -fsSL https://opencode.ai/install \| bash` → `npm install -g opencode-ai` | `npm install -g opencode-ai` → script oficial |
+| OpenCode (nightly) | `rm -f /root/.opencode/bin/opencode /root/.local/bin/opencode; npm install -g @opencode/cli@2` → `rm -f /usr/local/bin/opencode /root/.local/bin/opencode; curl -fsSL https://opencode.ai/v2/install \| bash` | igual que Debian (ambas estrategias) |
 | Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` → `npm install -g @anthropic-ai/claude-code` | npm → script oficial |
 | Antigravity CLI | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | *(no disponible: el binario exige glibc)* |
 | Grok CLI | `curl -fsSL https://x.ai/cli/install.sh \| bash` → `npm install -g @xai-official/grok` | npm → script oficial |
 | Codex CLI | `npm install -g @openai/codex` | `npm install -g @openai/codex` |
 
 Un instalador puede devolver 0 sin haber dejado nada útil (p. ej. `curl | bash` con la descarga caída): por eso el éxito depende exclusivamente del sondeo posterior.
+
+En nightly, el `AgentSpec` de OpenCode lleva `requiredVersionRegex = "^opencode v2\\.[0-9]+\\.[0-9]+"` y `requiredVersionHint = "se requiere OpenCode V2 (2.x)"`. `AgentManager.buildProbeScript` los pasa a `fw_probe` en un subshell (`FW_VERSION_REGEX=…; FW_VERSION_HINT=…; fw_probe …`), de modo que el env no se filtra al siguiente agente. `probe.sh` ejecuta `<bin> --version` y, si la primera línea no casa, emite `UNUSABLE` con el detalle `se requiere OpenCode V2 (2.x): <línea>`; nunca da por bueno un binario V1. `AgentManager.requiresNode` detecta `npm install` aunque vaya precedido de `rm -f …;` para aplicar el guard de Node.js en Debian. El resto del catálogo no cambia.
 
 ---
 
@@ -384,7 +390,9 @@ No se usan alarmas exactas, JobScheduler ni `REQUEST_INSTALL_PACKAGES`. No hay f
 - Compose BOM **2025.09.01** (UI, Foundation, Material 3), Activity Compose **1.11.0**, Lifecycle **2.9.4**, Core KTX **1.17.0**, Material Icons Core **1.7.8**, Coroutines **1.10.2**.
 - `terminal-view-v0.118.3.aar` + `terminal-emulator-v0.118.3.aar` en `app/libs/` (Apache-2.0; la segunda con `libtermux.so` 16 KB-aligned recompilado con NDK r29; `androidx.annotation` llega ya por AndroidX).
 - `org.apache.commons:commons-compress:1.27.1`, `org.tukaani:xz:1.10`.
+- `com.google.zxing:core:3.5.3` (Apache-2.0; solo lo usa el panel nightly para el QR de emparejamiento).
 - JUnit **4.13.2** (tests JVM).
+- **Flavors:** `flavorDimensions += "channel"` con `stable` (`BuildConfig.NIGHTLY=false`, `applicationId` `dev.flatworm.app`) y `nightly` (`BuildConfig.NIGHTLY=true`, `applicationIdSuffix ".nightly"` → `dev.flatworm.app.nightly`, `versionNameSuffix "-nightly"`, `src/nightly/res/values/strings.xml` con `app_name = Flatworm Nightly`). Cada flavor tiene su propio directorio de datos/rootfs/prefs/proyectos. `assembleDebug` de AGP compila ambos flavors; `testDebugUnitTest` y `lintDebug` son alias que ejecutan stable + nightly.
 
 ### 10.2 Permisos
 
@@ -396,6 +404,11 @@ No se usan alarmas exactas, JobScheduler ni `REQUEST_INSTALL_PACKAGES`. No hay f
 | `FOREGROUND_SERVICE_SPECIAL_USE` | normal | Tipo del servicio |
 | `POST_NOTIFICATIONS` | runtime (33+) | Notificación del servicio |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | normal | Abrir el diálogo de exención |
+| `ACCESS_NETWORK_STATE` | normal | `ConnectivityManager`/`LinkProperties` para la IPv4 Wi-Fi (nightly, sin ubicación) |
+| `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | normal | `WifiManager.WifiLock` mientras el servidor nightly está activo |
+| `WAKE_LOCK` | normal | `PowerManager` `PARTIAL_WAKE_LOCK` mientras el servidor nightly está activo |
+
+Los permisos nuevos son normales (sin diálogo runtime), compartidos por ambos flavors en el manifiesto común, pero la estable no usa esa lógica (`BuildConfig.NIGHTLY == false`): no registra callbacks, no adquiere locks y no muestra el panel.
 
 `androidx.core` añade automáticamente `dev.flatworm.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (permiso propio de la app, sin privilegio).
 
@@ -403,7 +416,7 @@ No se usan alarmas exactas, JobScheduler ni `REQUEST_INSTALL_PACKAGES`. No hay f
 
 - `MainActivity`: `exported=true`, `launchMode=singleTask`, `windowSoftInputMode=adjustResize`; edge-to-edge con `enableEdgeToEdge` y barras oscuras.
 - `BootReceiver`: `exported=true` con filtro `BOOT_COMPLETED`, `QUICKBOOT_POWERON`, `MY_PACKAGE_REPLACED`.
-- `FlatwormForegroundService`: `exported=false`, `foregroundServiceType=specialUse`.
+- `FlatwormForegroundService`: `exported=false`, `foregroundServiceType=specialUse`; subtipo `Entorno Linux local (proot), comprobación de arranque y servidor OpenCode en LAN`.
 - `allowBackup=false` (el rootfs puede ser grande y contiene credenciales de agentes), `usesCleartextTraffic=false`.
 - `packaging.jniLibs.useLegacyPackaging = true` → `extractNativeLibs=true` en el manifiesto fusionado.
 
@@ -431,7 +444,8 @@ No se usan alarmas exactas, JobScheduler ni `REQUEST_INSTALL_PACKAGES`. No hay f
 - Un agente solo se lanza desde el menú `+` si el último sondeo lo dio por `INSTALLED`; si el binario se rompe después, la pestaña caerá a bash y el siguiente sondeo lo marcará `UNUSABLE`.
 - El modo línea no implementa bracketed paste; el historial de scrollback no se persiste entre procesos.
 - El reaper cierra sesiones tras 1 h sin abrir el proyecto; no hay opción para desactivarlo desde la UI.
-- Las pruebas en dispositivo físico están pendientes (ver README, «Verificación realizada»).
+- **Nightly OpenCode LAN:** el servidor solo puede vivir mientras el foreground service `specialUse` siga vivo; un force-stop manual o un OEM agresivo lo detiene (al abrir la app se recupera si el ajuste sigue activo). Solo acepta IPv4 Wi-Fi (no IPv6, no Ethernet/USB), no usa OpenTunnel/`pair --remote`, y el QR/enlace caduca a los 5 minutos. El WakeLock parcial + WifiLock consumen batería mientras está activo. La build nightly es debug y se publica como prerelease.
+- Las pruebas en dispositivo físico están pendientes (ver README, «Verificación realizada», y `docs/PRUEBA-MANUAL-NIGHTLY.md`).
 
 ---
 
@@ -460,10 +474,101 @@ Cualquier excepción o cancelación en `installBase` ejecuta `wipeSync()` bajo `
 
 ## 13. Verificación
 
-- **Tests JVM** (`./gradlew testDebugUnitTest`): 23 tests (21 se ejecutan siempre); 2 (`RealRootfsExtractionCheck`) se saltan salvo que se definan `FLATWORM_TEST_ALPINE_TARBALL` y `FLATWORM_TEST_DEBIAN_TARBALL`. Cubren reglas de nombres, tabla de ABIs, codificación de teclas, parser `FW_PROBE`, extracción tar.gz/tar.xz con symlinks/hardlinks, protección frente a traversal/symlinks maliciosos y flags de proot por distro (`DistroTest`).
+- **Tests JVM** (`./gradlew testDebugUnitTest`, ejecuta `testStableDebugUnitTest` + `testNightlyDebugUnitTest`): **46 tests por flavor** (44 se ejecutan siempre; 2 `RealRootfsExtractionCheck` se saltan salvo que se definan `FLATWORM_TEST_ALPINE_TARBALL` y `FLATWORM_TEST_DEBIAN_TARBALL`). Cubren reglas de nombres, tabla de ABIs, codificación de teclas, parser `FW_PROBE`, extracción tar.gz/tar.xz con symlinks/hardlinks, protección frente a traversal/symlinks maliciosos, flags de proot por distro (`DistroTest`), y (nightly/OpenCode) validación IPv4 y selección de IP Wi-Fi, settings/scripts LAN-only (`remote false`, sin `--remote`), holder/cleanup/centinela de parada, parseo de `/api/info` y del enlace `pair`, rechazo de V1 en el sondeo, contraseña aleatoria, backoff, estado/notificación y matriz QR ZXing.
 - **Extracción real:** `alpine-minirootfs-3.22.5-aarch64.tar.gz` y `debian bookworm arm64 rootfs.tar.xz` extraídos con `TarExtractor` (checks opt-in en verde).
 - **Simulación de bootstrap en host x86_64 con proot estático:** `apk add --no-cache --no-progress` con la lista exacta de Alpine 3.22.5 (91 paquetes, OK; HTTPS con curl verificado), `apt-get update && apt-get install` con la lista exacta de Debian bookworm (OK), PATH de login con el snippet de `profile.d`, y `fw_probe` detectando `OK`, `UNUSABLE`, `MISSING` y enlazando el binario versionado de Claude. Un barrido de los 91 `.apk` descargados encontró un único hardlink en todo el conjunto: `unzip` (`usr/bin/zipinfo` → `usr/bin/unzip`).
 - **Dispositivo real (v0.1.1 → v0.1.3):** el Setup Alpine falló en un móvil Android con «1 error; 164 MiB en 91 packages». La v0.1.2 probó `--no-scripts` sin éxito; la causa real era el hardlink de `unzip` sin `--link2symlink` en proot. Corregido en v0.1.3 añadiendo `--link2symlink` a `Distro.ALPINE.prootArgs` y revirtiendo `--no-scripts`. Pendiente de confirmar el Setup completo en dispositivo.
 - **Dispositivo real (v0.1.4):** OpenCode se veía con fuente ~4,7sp y sidebar de escritorio recortado porque `setTextSize` recibía 13 px en vez de 13sp. Corregido con conversión sp→px, barra de sesión única y fila de teclas reordenada; pendiente de confirmar el aspecto en dispositivo.
-- **Compilación:** `./gradlew assembleDebug` produce `app/build/outputs/apk/debug/app-debug.apk` (~12,8 MB) con `libproot*.so` y `libtermux.so` para las cuatro ABIs.
-- **CI:** `.github/workflows/android.yml` (tests + APK + artefacto; release en tags `v*`).
+- **Compilación:** `./gradlew assembleDebug` produce `app/build/outputs/apk/stable/debug/app-stable-debug.apk` (~13,5 MB, `dev.flatworm.app`) y `app/build/outputs/apk/nightly/debug/app-nightly-debug.apk` (~13,5 MB, `dev.flatworm.app.nightly`) con `libproot*.so` y `libtermux.so` para las cuatro ABIs. `lintDebug` (alias de ambos) con 0 errores.
+- **CI:** `.github/workflows/android.yml` (estable: tests + lint + APK estable + artefacto; release en tags `v*`) y `.github/workflows/nightly.yml` (cron diario + push a rama `nightly` + manual: tests + lint + APK nightly + artefacto + prerelease `nightly-YYYYMMDD`).
+- **Spike OpenCode V2 (v2.6.7) bajo proot + QEMU arm64 y x64 nativo** — evidencia detallada en §14.3.
+
+---
+
+## 14. Canal nightly y servidor OpenCode V2 en LAN
+
+### 14.1 Flavors y aislamiento
+
+- `stable` conserva `dev.flatworm.app`, etiqueta `Flatworm`, versión `0.1.6` (`versionCode 7`), catálogo OpenCode V1 (`opencode-ai` / instalador V1) y todo el comportamiento anterior. `BuildConfig.NIGHTLY=false` desactiva el servidor, sus collectores y el panel.
+- `nightly` usa `applicationIdSuffix ".nightly"` (`dev.flatworm.app.nightly`), `versionNameSuffix "-nightly"` (`0.1.6-nightly`), etiqueta `Flatworm Nightly` (`src/nightly/res/values/strings.xml`) y `BuildConfig.NIGHTLY=true`. Android le asigna su propio `filesDir`/`shared_prefs`/`externalFilesDir`, así que rootfs, preferencias, contraseña y proyectos quedan separados de la estable y ambas se instalan a la vez.
+- Lo nuevo vive detrás de `BuildConfig.NIGHTLY` o del catálogo nightly: `AgentCatalog.catalog(nightly)`, `OpenCodeServerPanel` en la hoja de servicio, permisos/lógica de red y locks, y el arranque del manager en `BootReceiver`/`FlatwormForegroundService`.
+- La UI nightly reutiliza la rampa ink y los componentes unslop existentes: panel `FwPanel` con hairline, punto de estado + texto (sin pills), botones primario off-white / secundario con borde, switch con acento verde, QR como único momento visual sobre tarjeta blanca. Textos en español, sentence case, sin mayúsculas con tracking ni emojis.
+
+### 14.2 Arquitectura del servidor (solo LAN)
+
+```
+BootReceiver (BOOT_COMPLETED / MY_PACKAGE_REPLACED)
+  └─ si bootAutostart || (NIGHTLY && openCodeServerAutostart) → FlatwormForegroundService (specialUse)
+       ├─ onStartCommand: startForeground inmediato + notificación con estado del servidor
+       ├─ evaluate(): health check + probe de agentes → ServiceStatusRepository
+       ├─ collect(combine(serviceStatus, openCodeDaemon.status)) → notificación
+       ├─ FlatwormForegroundService.onDestroy → openCodeDaemon.onServiceDestroyed()
+       └─ openCodeDaemon.onServiceStarted()  [solo NIGHTLY]
+            ├─ WifiNetworkObserver (ConnectivityManager + LinkProperties, TRANSPORT_WIFI,
+            │     NetworkCallback onAvailable/onLost/onLinkPropertiesChanged/onCapabilitiesChanged;
+            │     sin permiso de ubicación; selectWifiIpv4 prefiere rangos privados)
+            ├─ supervisor (Application scope, loop con eventos + timeouts):
+            │     ├─ ajuste apagado → DETENIDO ("Servidor OpenCode desactivado")
+            │     ├─ sin IPv4 Wi-Fi → ESPERANDO_WIFI ("En espera de Wi-Fi"), para holder y libera locks
+            │     ├─ EnvironmentManager.checkHealth() !Ready → DETENIDO/ERROR, reintenta cada 30 s
+            │     ├─ IP cambió → INICIANDO, para holder, reconfigura hostname y arranca
+            │     └─ START_SERVER:
+            │          1. stopHolderInternal + cleanup idempotente (`opencode service stop`,
+            │             kill de holder viejo por marca FLATWORM_OPENCODE_HOLDER en /proc/pid/cmdline)
+            │          2. exige `opencode --version` = opencode v2.x.y
+            │          3. escribe settings: remote false, hostname <ip>, port 49374, password <secreta>
+            │          4. lanza holder proot de larga duración (`--kill-on-exit`):
+            │             bash -lc '<holder.sh>' (opencode service start + bucle centinela)
+            │          5. sondea `timeout 8 opencode api GET /api/info` hasta ver
+            │             {"version":"2.x.y","urls":["http://<ip>:49374"]}
+            │          6. ACTIVE → publica URL y mantiene locks; cada 10 s revalida (1 reintento
+            │             antes de reiniciar); si falla → ERROR + backoff 3/6/12/24/60 s
+            └─ requestPairCode(): bajo demanda `opencode pair --url http://<ip>:49374`
+                  → PairLinkParser exige exactamente http://<ip>:49374/auth/connect/<token>
+                  → estado en memoria 5 min (sin persistir ni loguear), expira solo
+```
+
+- **Estados publicados** (`OpenCodeServerState`): `DETENIDO`, `ESPERANDO_WIFI`, `INICIANDO`, `ACTIVO`, `ERROR`; `OpenCodeServerStatus` lleva mensaje, URL (solo visible en `ACTIVO`) y timestamp. La notificación nightly añade una línea con el estado y, si está activo, `OpenCode LAN: http://<ip>:49374 · consume batería`.
+- **Holder y parada limpia:** `opencode service start` lanza un demonio desacoplado (PPID 1) que proot sigue trazando; si proot muere, `--kill-on-exit` mata al demonio, pero un one-shot lo mataría al salir. El holder es un proot de larga duración con `bash -lc` que ejecuta `timeout 45 opencode service start` y luego espera el fichero `/root/.flatworm/stop`. Al parar (ajuste off, Wi-Fi perdido, cambio de IP, `onDestroy`, desinstalación), la app escribe el centinela de forma síncrona; el holder ve el fichero en ~1 s, ejecuta `opencode service stop`, sale y proot limpia sus tracees. Si no sale en 8 s (5 s en destroy), se mata el proceso proot con `destroyForcibly()` y se ejecuta el script de limpieza, que además mata al líder del holder por PID+cmdline y llama a `opencode service stop` (cubre huérfanos de un proceso anterior).
+- **Idempotencia:** un único supervisor por manager; `onServiceStarted` repetido solo señala el canal de eventos; antes de cada arranque se ejecuta limpieza y se comprueba que no quede listener; `opencode service start` es idempotente si ya corre; el fichero `holder.pid` se reescribe en cada holder.
+- **Red y permisos:** `ACCESS_NETWORK_STATE`; sin permiso de ubicación. `WifiNetworkObserver` usa una petición `TRANSPORT_WIFI` (también detecta Wi-Fi local sin Internet aunque el default sea datos móviles) y `allNetworks` con `@Suppress("DEPRECATION")`. `selectWifiIpv4` rechaza `0.0.0.0/8`, loopback, `169.254/16`, multicast/reservado (`>=224`) y direcciones no IPv4; prefiere rangos privados y ordena de forma determinista.
+- **Escucha solo LAN:** `hostname` se fija a la IPv4 Wi-Fi y `remote false` se escribe siempre como primer setting; el servidor escucha en `<ip-wifi>:49374`, no en `0.0.0.0`. El código no invoca `pair --remote` ni OpenTunnel (test explícito sobre `buildPairScript` y `buildConfigureScript`).
+- **Contraseña:** 32 bytes de `SecureRandom` en hex (64 caracteres), generada y persistida en `SharedPreferences` privadas (`opencode_server_password`) y escrita en `service.json` dentro del rootfs privado (`allowBackup=false`). Nunca se registra en logs ni se muestra en UI/notificación; los errores pasan por `redactSecret`.
+- **Locks y batería:** mientras `INICIANDO`/`ACTIVO` se adquiere un `PARTIAL_WAKE_LOCK` (`flatworm:opencode-server`) y un `WifiLock` `WIFI_MODE_FULL_LOW_LATENCY` en API 29+ / `WIFI_MODE_FULL_HIGH_PERF` antes (`flatworm:opencode-wifi`), ambos `setReferenceCounted(false)`. Se liberan en `DETENIDO`, `ESPERANDO_WIFI`, `ERROR` (backoff) y `onDestroy`. La hoja de servicio y la notificación lo advierten.
+- **Emparejar dispositivo:** botón solo habilitado en `ACTIVO`; ejecuta el comando en un proot one-shot bajo mutex con el resto de comandos; `PairLinkParser` limpia ANSI, acepta solo `http://<IPv4>:49374/auth/connect/<token>` (token ≥ 8, host enlazable y, si se pasa, igual a `expectedIp`), rechaza `https`, otros puertos/hosts y URLs externas; `pair` imprime también el QR en bloques pero se ignora y se dibuja con ZXing. El enlace se guarda solo en memoria (`OpenCodePairState`), se limpia al cambiar de red/estado o caducar a los 5 min, y ofrece copiar/regenerar. Se avisa «Un solo uso · caduca en 5 minutos».
+- **UI:** `OpenCodeServerPanel` dentro de `ServiceSheet` (solo nightly): dot + estado + mensaje, URL LAN cuando activo, interruptor «Servidor OpenCode al encender», botones «Emparejar dispositivo» y «Detener servidor», bloque de enlace/QR con «Copiar enlace»/«Generar otro», aviso de caducidad y nota de batería/seguridad. `ServiceSheet` reutiliza `FwPrimaryButton`/`FwSecondaryButton` compartidos.
+- **Desinstalación:** `uninstallEnvironment()` llama antes a `openCodeDaemon.prepareForRootfsWipe()` (para holder, limpia, libera locks) y luego borra el rootfs.
+
+### 14.3 Evidencia del spike (host, Alpine 3.22.5 real + proot + QEMU arm64)
+
+Entorno: Debian 13 x86_64, proot estático 5.5.0 (`-q` con `qemu-aarch64` 10.0.13 del paquete `qemu-user` extraído sin root) sobre `alpine-minirootfs-3.22.5-aarch64.tar.gz` y `x86_64`, con la lista exacta de paquetes base de Alpine y `npm install -g @opencode/cli` (usa `@opencode/cli-linux-arm64-musl` / `-x64-musl` cuando corresponde). Resultados:
+
+| Comprobación | x86_64 nativo | arm64 (QEMU + proot) |
+| --- | --- | --- |
+| `npm install -g @opencode/cli` | `added 5 packages` (~2 min) | `added 3 packages` (~3 min); paquete musl arm64 |
+| `opencode --version` | `opencode v2.6.7` | `opencode v2.6.7` |
+| `service set remote false/hostname/port/password` | OK; `service.json` en `/root/.config/opencode/` | OK; mismo formato |
+| holder `opencode service start` + `sleep` | escucha en `<ip>:49374` (no 0.0.0.0) en ~1–2 s | escucha en `<ip>:49374` en ~16 s (emulación) |
+| `opencode api GET /api/info` | JSON `version 2.6.7`, `pid`, `urls:["http://<ip>:49374"]` | igual |
+| HTTP `/` sin auth / `/api/info` sin auth | 200 / 401 | 200 / 401 |
+| `opencode service status` | imprime `http://<ip>:49374` | imprime `stopped` aunque el servicio está vivo (artefacto QEMU: el proceso es `qemu-aarch64`, no `opencode`) → **no se usa para salud** |
+| `opencode pair --url http://<ip>:49374` | enlace `http://<ip>:49374/auth/connect/<22 chars>` + QR; rc 0 | igual |
+| `service set` con servicio activo | detiene el servicio (`stopped`) | — |
+| doble `service start` | devuelve URL rc 0, un solo listener | — |
+| puerto 49374 ocupado | `service start` falla a los ~21 s; log «Managed service port 49374 … is already in use»; holder imprime `FLATWORM_PORT_IN_USE` rc 1 | — |
+| `pair --help` | existe `--remote`/`--yes`; **no se invoca** | — |
+| centinela `/root/.flatworm/stop` | holder sale en ~1 s, `FLATWORM_STOPPED`, listener y demonio desaparecen | igual (más lento por emulación, ~5–8 s) |
+| `SIGKILL` a proot con demonio vivo | deja huérfanos demonio + `sleep`; `opencode service stop` posterior mata al demonio | — |
+| one-shot `service start` sin holder | el demonio no sobrevive al `--kill-on-exit` | — |
+| `fw_probe` con regex V2 | `1.19.6` → `UNUSABLE`; `opencode v2.6.7` → `OK` | — |
+
+Conclusión de diseño: holder proot de larga duración + centinela + limpieza `service stop`/kill por marca; salud por `opencode api GET /api/info` (funciona igual en arm64 emulado y nativo); settings con `remote false` primero; nunca `pair --remote`. Durante el spike el `-l/--link2symlink` del proot 5.5.0 de escritorio mostró un fallo con los temporales de `apk` (symlinks autorreferentes al renombrar `zipinfo`); no afecta al fork de Termux que usa la app (validado en dispositivo real desde v0.1.3) y en el host no fue necesario porque ext4 soporta hardlinks.
+
+### 14.4 CI nightly y estable
+
+- `.github/workflows/android.yml`: tests de ambos flavors + `lintStableDebug` + `assembleStableDebug`; etapa `dist/app-debug.apk` para conservar el nombre histórico del artefacto/Release estable; el job `release` en tags `v*` no cambia.
+- `.github/workflows/nightly.yml`: `schedule` diario (`0 3 * * *` UTC), `push` a la rama `nightly`, `workflow_dispatch`; `permissions: contents: write`; tests de ambos flavors + `lintNightlyDebug` + `assembleNightlyDebug`; artefacto `flatworm-nightly-apk`; crea/actualiza prerelease con tag `nightly-YYYYMMDD` (fecha UTC), `prerelease: true`, título `Flatworm Nightly <tag>` y APK `app-nightly-debug.apk`. Si la release del día ya existe, sube el APK con `--clobber`.
+
+### 14.5 Pendiente de dispositivo
+
+Todo lo que depende de Android real (ConnectivityManager/LinkProperties, callbacks de red, WakeLock/WifiLock, `BOOT_COMPLETED`, notificación, QR/emparejamiento desde otro dispositivo, Doze/OEM, force-stop) está pendiente y se prueba con la checklist [`docs/PRUEBA-MANUAL-NIGHTLY.md`](PRUEBA-MANUAL-NIGHTLY.md). La build nightly es debug y se distribuye como prerelease.

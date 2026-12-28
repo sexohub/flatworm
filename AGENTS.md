@@ -6,18 +6,18 @@
 
 Flatworm es una app Android (Kotlin + Jetpack Compose) que ejecuta un Linux ligero (Alpine o Debian) en espacio de usuario con **proot** y ofrece una superficie dedicada de tres estados — **Setup → Proyectos → Terminal** — para trabajar con agentes de código CLI. Sin root, sin chat, sin backend.
 
-- `applicationId` / `namespace`: `dev.flatworm.app`
+- `applicationId` / `namespace`: `dev.flatworm.app` (estable) · `dev.flatworm.app.nightly` (flavor `nightly`, etiqueta `Flatworm Nightly`)
 - `compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`
 - Gradle **8.14.3** · AGP **8.13.2** · Kotlin **2.2.21** · Compose BOM **2025.09.01** · JDK 17
-- Versión actual: `0.1.6` (`versionCode = 7`). Historial de releases: `v0.1.0` (inicial), `v0.1.1` (auditoría), `v0.1.2` (icono + intento Alpine), `v0.1.3` (fix real de Alpine), `v0.1.4` (UX del terminal/OpenCode), `v0.1.5` (rediseño unslop de la GUI), `v0.1.6` (teclas extra estilo Kai Build).
+- Versión actual: `0.1.6` (`versionCode = 7`); nightly = `0.1.6-nightly`. Historial de releases: `v0.1.0` (inicial), `v0.1.1` (auditoría), `v0.1.2` (icono + intento Alpine), `v0.1.3` (fix real de Alpine), `v0.1.4` (UX del terminal/OpenCode), `v0.1.5` (rediseño unslop de la GUI), `v0.1.6` (teclas extra estilo Kai Build). Canal **nightly** añadido tras v0.1.6 (flavor + OpenCode V2 + servidor LAN + emparejar/QR), aún sin tag estable nuevo.
 
 ## 1. Estado actual (handoff)
 
 **Fecha:** 2026-12-27.
 
-- **Repo git local** en `~/Documents/flatworm`, rama `main`. Commits: `a811219` (código inicial 0.1.0), `755ec9a` (`AGENTS.md`), `9f8bdc1` y `8ab4100` (workflow CI + release), `bc35bda` (docs CI/release) y el commit de auditoría `v0.1.1` (ver `git log`).
-- **Repo GitHub:** <https://github.com/sexohub/flatworm> (público), remoto `origin` configurado, rama `main` y tags `v0.1.0`…`v0.1.3` publicados. El workflow vive en `.github/workflows/android.yml`. Detalles de publicación y de cómo subir cambios en §9.
-- **CI y release:** `Android CI` en verde en `main` y en los tags `v0.1.0`, `v0.1.1`, `v0.1.2`, `v0.1.3`, `v0.1.4`, `v0.1.5` y `v0.1.6`. Releases publicados con el APK debug (~13,6 MB): <https://github.com/sexohub/flatworm/releases> (`app-debug.apk`, descargable sin autenticación). El job `release` hace checkout, descarga el artefacto y usa `gh release create/upload` con `GITHUB_TOKEN`.
+- **Repo git local** en `~/Documents/flatworm`, rama `main` (desarrollo del canal nightly en `feat/nightly`, integrado luego en `main` y en la rama `nightly`). Commits: `a811219` (código inicial 0.1.0), `755ec9a` (`AGENTS.md`), `9f8bdc1` y `8ab4100` (workflow CI + release), `bc35bda` (docs CI/release), commit de auditoría `v0.1.1`, `v0.1.6` y commits `feat(nightly)` (ver `git log`).
+- **Repo GitHub:** <https://github.com/sexohub/flatworm> (público), remoto `origin` configurado, rama `main`, rama `nightly` y tags `v0.1.0`…`v0.1.6` publicados. Workflows: `.github/workflows/android.yml` (estable) y `.github/workflows/nightly.yml` (nightly). Detalles de publicación y de cómo subir cambios en §9.
+- **CI y release:** `Android CI` en verde en `main` y en los tags `v0.1.0`…`v0.1.6`. `Nightly` en verde en la rama `nightly` (y cron diario / manual), con prerelease `nightly-YYYYMMDD` (`prerelease: true`) y APK `app-nightly-debug.apk`. Releases estables con APK debug (~13,5 MB): <https://github.com/sexohub/flatworm/releases> (`app-debug.apk`, descargable sin autenticación). Los jobs usan `gh release create/upload` con `GITHUB_TOKEN`.
 - **Última auditoría (v0.1.1):** corregidos 9 fallos reales — (1) crear proyecto no abría su terminal por una carrera con la lista cacheada; (2) extracción/configuración del rootfs en el hilo principal (riesgo de ANR); (3) cerrar una sesión aún no inicializada podía hacer `Os.kill(0, SIGKILL)` y matar el proceso de la app; (4) el reaper podía cerrar sesiones al instante tras dejar una terminal abierta >1 h; (5) contador de sesiones obsoleto en la lista; (6) cancelar/fallar durante la fase de agentes dejaba el rootfs base válido en disco pero la UI decía «no instalado»; (7) renombrar solo mayúsculas/minúsculas fallaba en almacenamiento externo case-insensitive; (8) números de pestaña duplicados tras cerrar una pestaña intermedia; (9) fugas de entradas en `lastViewedAt`. Detalle en el mensaje del commit de auditoría.
 - **Últimos cambios (v0.1.2 → v0.1.4):**
   - **Icono:** la imagen del gusano de plastilina que aportó el usuario se usa tal cual como icono adaptativo: `res/drawable-nodpi/ic_launcher_foreground.png` (864×864; la imagen recortada al cuadrado azul ocupa la zona visible de 72dp dentro del lienzo de 108dp, con las esquinas negras originales rellenas del azul de fondo) + `@color/ic_launcher_bg` (`#2F87A0`) como background. Sin capas generadas ni monochrome. `docs/icon/ic_launcher_512.png` es la vista 512 para tienda/README.
@@ -26,11 +26,19 @@ Flatworm es una app Android (Kotlin + Jetpack Compose) que ejecuta un Linux lige
   - **Teclas extra estilo Kai Build (v0.1.6):** fila de teclas con colores y dimensiones medidas de la captura de Kai Build: barra `#151515` con hairline superior `#242424`, teclas planas `#262626` de 38 dp de alto y 9 dp de radio (sin borde salvo estado activo), etiquetas monoespaciadas de 14 sp en `#D2D2D2`, padding horizontal 9 dp, separación 7 dp, separadores verticales de 1×20 dp en `#2E2E2E`; flechas `← ↑ ↓ →` dibujadas con Canvas (trazo grueso con cola, no chevrons), tecla de modo con `Icons.Outlined.Edit` (20 dp) y Enter en verde profundo `#184A1C` de 56×38 dp con flecha de retorno casi blanca dibujada en Canvas. Orden: `ctrl`, `esc`, `tab` │ `←`, `↑`, `↓`, `→` │ `alt`; fijos a la derecha lápiz y Enter. `ctrl`/`alt`/modo activos: fondo `#333333`, borde verde acento y texto verde. Auditoría de v0.1.5 sin errores funcionales nuevos (solo avisos de lint de estilo/versiones).
   - **Rediseño unslop de la GUI (v0.1.5):** solo la interfaz de la app (no el contenido del terminal, ni docs, ni backend). Skill instalada en `.opencode/skills/unslop` (Damir Sokolovsky, CC BY 4.0; ver su `LICENSE`). Dirección: mundo «ink», cromo callado y verde de terminal solo como acento. Rampa neutra: fondo `#0B0D14`, tarjetas `#11141C`, elevado `#1A1E28`, hairline blanco al 8 % (`Border`), texto `#EEF0F5` / `#A3A9B8` / `#8A91A2`, acento `#5BC98C`, semánticos `#D8A84A` / `#E5484D`. Botones primarios off-white con texto oscuro; selección con acento escaso (radio, checkbox, borde de chip activo). Sin etiquetas en MAYÚSCULAS con tracking, sin pills ni tags de colores (estado del servicio = punto + texto; «Recomendado» en texto secundario), sin círculos `>_` ni logo vectorial: `LogoGlyph` usa el icono real (`res/drawable-nodpi/ic_brand.png`, 192 px derivado de `docs/icon/ic_launcher_512.png`). `SetupScreen`, `ProjectsScreen`, barra de sesión/teclas de `TerminalScreen`, `ServiceSheet`, diálogos, `Common.kt`, `Theme.kt` y `LoadingScreen` (sin pulso) reescritos con la skill. El terminal (contenido OpenCode) no se tocó en este pase.
   - **UX del terminal / OpenCode (v0.1.4):** en móvil real OpenCode se veía diminuto y con sidebar de escritorio recortado. Causa: `TerminalView.setTextSize()`/`TerminalRenderer` interpretan el valor como **píxeles crudos** (aunque el javadoc diga dp); pasábamos 13 → ~4,7sp y ~80+ columnas. Ahora `ComposeTerminal.kt` trabaja en sp y convierte con `TypedValue.applyDimension(SP, sp, displayMetrics)`: 13sp por defecto (~48–53 columnas en un móvil de 411dp), zoom con pinza 9–22sp guardado en `rememberSaveable`. Además se sustituyó el header de dos filas (título + pestañas) por **una sola barra de sesión** al estilo Kai Build: atrás + chips redondeados de sesión (punto, nombre, ×) + menú `+`, ganando ~40dp de altura; la fila de teclas se reordenó como Kai (`ctrl`, `esc`, `tab`, separador, flechas, separador, `alt`; `Enter` verde y tecla de modo con icono de lápiz fijos a la derecha) con teclas de 34dp y etiquetas minúsculas. Con ~50 columnas OpenCode oculta el sidebar y usa su layout compacto centrado. Pendiente de confirmar visualmente en dispositivo.
-- **Última verificación local (en verde):**
-  - `./gradlew clean testDebugUnitTest assembleDebug lintDebug` → `BUILD SUCCESSFUL`.
-  - **23 tests** JVM: 21 se ejecutan siempre, 2 (`RealRootfsExtractionCheck`) se saltan salvo que se pasen los tarballs por variables de entorno.
-  - `lintDebug`: **0 errores**, 29 warnings (ninguno bloqueante; la mayoría son «versión más nueva disponible» y sugerencias KTX).
-  - APK debug ≈ **13,4 MB** en `app/build/outputs/apk/debug/app-debug.apk` (incluye el icono PNG nuevo).
+- **Canal nightly + OpenCode V2 LAN (tras v0.1.6, cabecera actual):**
+  - **Flavors:** `stable` (`dev.flatworm.app`, etiqueta `Flatworm`, `0.1.6`, `BuildConfig.NIGHTLY=false`) y `nightly` (`dev.flatworm.app.nightly`, etiqueta `Flatworm Nightly`, `0.1.6-nightly`, `BuildConfig.NIGHTLY=true`, `src/nightly/res/values/strings.xml`). Datos/rootfs/prefs/proyectos separados por `applicationIdSuffix ".nightly"`. La estable conserva OpenCode V1 (`opencode-ai`) y no ejecuta ni muestra nada del servidor.
+  - **OpenCode V2 (nightly):** `AgentCatalog.catalog(nightly=true)` instala `npm install -g @opencode/cli@2` (con `curl -fsSL https://opencode.ai/v2/install | bash` de reserva) en Debian y Alpine, limpia restos V1 de `/root/.opencode/bin` y `/root/.local/bin`, y exige en el sondeo `opencode v2.x.y` (`requiredVersionRegex` → `probe.sh` emite `UNUSABLE` con «se requiere OpenCode V2 (2.x)» si ve V1). `requiresNode` detecta `npm install` tras un prefijo `rm -f …;`.
+  - **Servidor LAN (solo nightly):** `opencode/OpenCodeDaemonManager` (ámbito Application, `AppContainer.openCodeDaemon`), `WifiNetworkObserver` (ConnectivityManager + LinkProperties, `TRANSPORT_WIFI`, `NetworkCallback`, sin ubicación), `ServerLocks` (WakeLock parcial + WifiLock solo en INICIANDO/ACTIVO), `OpenCodeServerLogic` (comandos/parseo puros, `remote false` siempre, sin `--remote`), `QrCodeEncoder` (ZXing core 3.5.3). Ajuste opt-in **«Servidor OpenCode al encender»** en `Prefs` (por defecto **false**). `BootReceiver` arranca el FGS si `bootAutostart` o el opt-in nightly; `FlatwormForegroundService` llama `onServiceStarted()/onServiceDestroyed()`, refleja estado + URL en la notificación y combina ambos estados. El holder proot (`bash -lc` con `opencode service start` + bucle centinela `/root/.flatworm/stop` + `opencode service stop`) se supervisa con `opencode api GET /api/info` y backoff 3/6/12/24/60 s; cambia de IP/pierde Wi-Fi/desactiva/desinstala limpiamente. «Emparejar dispositivo» ejecuta bajo demanda `opencode pair --url http://<ip>:49374`, parsea el enlace `http://<ip>:49374/auth/connect/<token>` y lo muestra con QR, copiar y regenerar; caduca en 5 min, un solo uso, solo en memoria. Nunca `pair --remote`/OpenTunnel. Contraseña hex de 64 chars persistida en prefs privadas, nunca en logs/UI.
+  - **UI unslop:** `OpenCodeServerPanel` en la hoja de servicio (solo nightly): estado punto+texto, URL LAN, interruptor, «Emparejar dispositivo»/«Detener servidor», QR/tarjeta blanca, aviso de caducidad y nota de batería/seguridad. `FwPrimaryButton`/`FwSecondaryButton` compartidos. Sin pills ni mayúsculas con tracking.
+  - **CI:** `.github/workflows/android.yml` adaptado a flavors (tests ambos + lint stable + APK estable `app-debug.apk`); `.github/workflows/nightly.yml` (cron `0 3 * * *` UTC + push rama `nightly` + manual): tests ambos + lint nightly + APK nightly + artefacto + prerelease `nightly-YYYYMMDD`.
+  - **Spike real validado en host** (Alpine 3.22.5 bajo proot 5.5 estático + QEMU arm64 10.0.13 y x64 nativo): OpenCode v2.6.7 de `@opencode/cli` (build musl arm64/x64), `service set remote false/hostname/port/password`, holder con demonio escuchando solo en `<ip>:49374`, `api GET /api/info` OK, `pair --url` genera enlace+QR, centinela para limpio, puerto ocupado falla a los ~21 s con `FLATWORM_PORT_IN_USE`, `service status` da falso `stopped` bajo QEMU (por eso la salud usa `/api/info`), `SIGKILL` a proot deja huérfanos (por eso centinela + limpieza). Detalle en `docs/ARQUITECTURA.md` §14 y evidencia de comandos en el informe de la misión.
+- **Última verificación local (en verde, cabecera actual):**
+  - `./gradlew clean testDebugUnitTest assembleDebug lintDebug` → `BUILD SUCCESSFUL` (los alias ejecutan tests/lint de ambos flavors; `assembleDebug` de AGP compila stable + nightly).
+  - **46 tests JVM por flavor** (44 se ejecutan siempre, 2 `RealRootfsExtractionCheck` opt-in se saltan sin tarballs), 0 fallos.
+  - `lintStableDebug` y `lintNightlyDebug`: **0 errores**, 40 warnings (versiones nuevas, KTX, `WakelockTimeout`/`ApplySharedPref` justificados, etc.).
+  - APKs debug ≈ **13,5 MB**: `app/build/outputs/apk/stable/debug/app-stable-debug.apk` y `app/build/outputs/apk/nightly/debug/app-nightly-debug.apk`.
+  - **Pendiente de confirmar en dispositivo real** todo lo Android de nightly (red/locks/BOOT_COMPLETED/notificación/QR+emparejamiento/Doze): checklist en `docs/PRUEBA-MANUAL-NIGHTLY.md`.
 - **Validado fuera de un Android real:**
   - `TarExtractor` extrae correctamente `alpine-minirootfs-3.22.5-aarch64.tar.gz` y Debian bookworm arm64 de Linux Containers (checks opt-in en verde).
   - Simulación en host x86_64 con proot estático sobre rootfs x86_64:
@@ -63,13 +71,20 @@ export ANDROID_HOME="$HOME/Android/Sdk"      # local.properties lo fija en $HOME
 
 cd ~/Documents/flatworm
 
-./gradlew testDebugUnitTest             # tests JVM
-./gradlew assembleDebug                 # APK debug
-./gradlew lintDebug                     # lint (debe quedar sin errores)
+./gradlew testDebugUnitTest             # alias: tests JVM de stable + nightly (46 por flavor)
+./gradlew assembleDebug                 # AGP: compila AMBOS APKs debug (stable + nightly)
+./gradlew lintDebug                     # alias: lint de stable + nightly (debe quedar sin errores)
 ./gradlew clean testDebugUnitTest assembleDebug lintDebug   # verificación completa
-./gradlew installDebug                  # instalar en dispositivo/emulador conectado por adb
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleStableDebug           # solo estable → apk/stable/debug/app-stable-debug.apk
+./gradlew assembleNightlyDebug          # solo nightly → apk/nightly/debug/app-nightly-debug.apk
+./gradlew testStableDebugUnitTest testNightlyDebugUnitTest
+./gradlew lintStableDebug lintNightlyDebug
+./gradlew installNightlyDebug           # instalar nightly en dispositivo/emulador por adb
+adb install -r app/build/outputs/apk/nightly/debug/app-nightly-debug.apk
+adb install -r app/build/outputs/apk/stable/debug/app-stable-debug.apk
 ```
+
+- Los comandos históricos (`testDebugUnitTest`, `assembleDebug`, `lintDebug`) siguen funcionando tras añadir los flavors: `testDebugUnitTest`/`lintDebug` son alias declarados en `app/build.gradle.kts` y `assembleDebug` es la tarea agregada de AGP. Si el daemon de Gradle muere por memoria en esta máquina al compilar ambos flavors en paralelo, ejecuta `./gradlew --stop` y repite (o `--no-daemon`/`--max-workers=2`); en CI no ocurre.
 
 - **SDK/NDK:** `platforms;android-36`, `build-tools;35.0.0`, `platform-tools`. Para recompilar `libtermux.so` hace falta el NDK r29 (`ndk;29.0.14206865`), ya instalado en esta máquina en `$ANDROID_HOME/ndk/29.0.14206865`.
 - **Tests con rootfs reales (opt-in):**
@@ -77,7 +92,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```bash
 FLATWORM_TEST_ALPINE_TARBALL=/tmp/flatworm-rootfs/alpine.tar.gz \
 FLATWORM_TEST_DEBIAN_TARBALL=/tmp/flatworm-rootfs/debian.tar.xz \
-./gradlew --no-daemon testDebugUnitTest --tests "*RealRootfsExtractionCheck*" --rerun-tasks
+./gradlew --no-daemon testStableDebugUnitTest testNightlyDebugUnitTest --tests "*RealRootfsExtractionCheck*" --rerun-tasks
 ```
 
 Los tarballs usados en la validación (no están en el repo; se descargan en segundos/minutos):
@@ -91,7 +106,10 @@ wget -O debian.tar.xz https://images.linuxcontainers.org/images/debian/bookworm/
 
 - **Regenerar binarios de proot:** `./scripts/fetch-proot.sh` (descarga el release fijado, verifica SHA-256 y escribe `app/src/main/jniLibs/<abi>/libproot*.so`).
 - **Logs en dispositivo:** `adb logcat | grep -Ei "flatworm|proot|termux|TerminalView"`.
-- **Inspeccionar el entorno en dispositivo:** `adb shell run-as dev.flatworm.app ls -la files/linux files/linux/rootfs/root`.
+- **Inspeccionar el entorno en dispositivo:**
+  - estable: `adb shell run-as dev.flatworm.app ls -la files/linux files/linux/rootfs/root`
+  - nightly: `adb shell run-as dev.flatworm.app.nightly ls -la files/linux files/linux/rootfs/root`
+- **Nightly en dispositivo:** sigue la checklist [`docs/PRUEBA-MANUAL-NIGHTLY.md`](docs/PRUEBA-MANUAL-NIGHTLY.md) (instalación junto a estable, OpenCode V2, servidor al encender, emparejar/QR, reinicio, Wi-Fi/IP, locks, errores).
 
 ## 4. Invariantes que NO se deben romper
 
@@ -110,6 +128,10 @@ wget -O debian.tar.xz https://images.linuxcontainers.org/images/debian/bookworm/
 | 11 | **Sesiones PTY en ámbito de Application**: volver atrás no las mata, cerrar pestaña con proceso vivo confirma, rotar no las destruye, renombrar/eliminar/desinstalar las cierran antes, el reaper solo actúa tras 1 h sin abrir el proyecto. | Evitar procesos huérfanos y pérdida de trabajo; el estado de UI no debe poseer procesos. | `terminal/TerminalSessionManager.kt`, `core/AppContainer.kt`, `ui/FlatwormViewModel.kt` |
 | 12 | **Sin secretos ni artefactos en git** (`local.properties`, `*.jks`, `*.keystore`, `app/build/`, `*.apk` están ignorados). `allowBackup=false` + reglas de extracción vacías. | El rootfs contiene credenciales de agentes (p. ej. `~/.local/share/opencode/auth.json`). | `.gitignore`, `AndroidManifest.xml`, `res/xml/data_extraction_rules.xml` |
 | 13 | **La UI y la documentación están en español**; el código (clases, funciones, paquetes) en inglés. | Consistencia del proyecto. | Todo el repo |
+| 14 | **La estable no cambia de comportamiento con el canal nightly.** `stable` conserva `dev.flatworm.app`, etiqueta `Flatworm`, OpenCode V1 y no muestra/ejecuta el servidor; todo lo nuevo va tras el flavor `nightly` (`BuildConfig.NIGHTLY`, `applicationIdSuffix ".nightly"`, `src/nightly`). | El nightly es opt-in para probar OpenCode V2 sin arriesgar la release estable; ambos APKs conviven con datos/rootfs/prefs/proyectos separados. | `app/build.gradle.kts`, `src/nightly/**`, `AgentCatalog`, `ServiceSheet`, `BootReceiver`, `FlatwormForegroundService`, `FlatwormViewModel` |
+| 15 | **En nightly, OpenCode es V2 y el sondeo exige `opencode v2.x.y`.** Nunca dar por bueno un binario V1 (`1.19.6`) ni volver a `opencode-ai` en nightly; los instaladores V2 limpian restos V1 de `/root/.opencode/bin` y `/root/.local/bin`. | `opencode pair` y el servicio web solo existen en V2; un V1 en PATH sombrearía al V2. | `AgentCatalog.openCodeSpec(nightly)`, `AgentManager.buildProbeScript`, `assets/guest/usr/local/lib/flatworm/probe.sh` |
+| 16 | **Servidor OpenCode solo LAN, opt-in y por defecto apagado.** Escucha solo en la IPv4 Wi-Fi (`hostname <ip>`, puerto 49374, `remote false` siempre); prohibido `opencode pair --remote`/OpenTunnel. Contraseña aleatoria de 64 hex persistida solo en prefs privadas + `service.json` del rootfs; nunca en logs/UI/commits; el enlace de pair es de un solo uso, 5 min, solo en memoria y bajo demanda. | El hito no expone nada a Internet ni a datos móviles; el opt-in evita batería/red inesperadas y el secreto no debe filtrarse. | `OpenCodeDaemonManager`, `OpenCodeServerLogic`, `Prefs`, `server/WifiNetworkObserver`, `docs/PRUEBA-MANUAL-NIGHTLY.md` |
+| 17 | **El holder proot del servidor es de larga duración y se para con centinela + limpieza idempotente.** Un one-shot con `--kill-on-exit` mata el demonio; `SIGKILL` a proot deja huérfanos. Al cambiar IP/perder Wi-Fi/desactivar/destruir FGS/desinstalar: escribir `/root/.flatworm/stop`, esperar salida, si no `destroyForcibly()` + script de limpieza (`opencode service stop` + kill del holder por marca `FLATWORM_OPENCODE_HOLDER`). Salud = `opencode api GET /api/info` (no `service status`, que bajo QEMU miente). Locks (WakeLock parcial + WifiLock) solo en INICIANDO/ACTIVO. | Evita procesos huérfanos, puertos ocupados y drenaje de batería; `/api/info` es la única verdad viva del servidor. | `OpenCodeDaemonManager`, `OpenCodeServerLogic`, `ProotLauncher.startLongRunning`, `ServerLocks` |
 
 ## 5. Recetas de mantenimiento
 
@@ -119,6 +141,7 @@ No hace falta tocar la UI: `SetupScreen`, `ProjectsScreen` y el menú `+` de la 
 
 1. Añade un `AgentSpec` en `agents/AgentCatalog.kt`:
    - `id` estable (kebab-case), `title`, `tagline`, `binary`, `fallbackPaths` (rutas absolutas del guest), `debianInstallers` y `alpineInstallers` en orden de preferencia, `usesNpm`.
+   - Opcional: `requiredVersionRegex` + `requiredVersionHint` para que `fw_probe` rechace versiones no admitidas (así exige OpenCode V2 `^opencode v2\.[0-9]+\.[0-9]+`; `AgentManager.buildProbeScript` lo pasa en un subshell).
    - Si una distro no lo soporta, deja su lista vacía (se desactiva en Setup y se marca «Solo Debian»).
 2. Si necesita una ubicación o lógica de descubrimiento especial (como Claude y sus versiones), añádela en `assets/guest/usr/local/lib/flatworm/probe.sh` y en `ProotLauncher.GUEST_PATH` / `10-flatworm-path.sh` si instala en un directorio nuevo.
 3. Si el binario no se llama como el paquete npm, verifica el campo `bin` en el registro npm (`https://registry.npmjs.org/<paquete>`).
@@ -209,13 +232,23 @@ $NDK/i686-linux-android26-clang    -shared -fPIC -O2 -o x86.so termux.c -llog
 - Reejecuta la simulación con proot en host si tocas listas de paquetes (ver §8) y actualiza `docs/ARQUITECTURA.md` §5.4.
 - **Alpine necesita `--link2symlink` en proot:** Android bloquea `link()` en el almacenamiento de la app. Cualquier paquete con hardlinks (p. ej. `unzip` → `zipinfo`) falla al instalarse sin esa extensión y `apk` devuelve «1 error». No la quites de `Distro.ALPINE.prootArgs`. Al añadir paquetes base nuevos, comprueba que no rompan la instalación en dispositivo; ampliar `DistroTest` si tocas los flags.
 
+### 5.9 Mantener el canal nightly y el servidor OpenCode LAN
+
+1. **Lógica pura primero** en `opencode/OpenCodeServerLogic.kt`: comandos (`buildConfigureScript`, `buildHolderScript`, `buildCleanupScript`, `buildHealthCheckScript`, `buildPairScript`), validación IPv4 (`isValidIpv4`, `isBindableWifiIpv4`, `selectWifiIpv4`), parseo (`PairLinkParser`, `parseApiInfo`), `planServerAction`, `serverBackoffMs`, `OpenCodeV2.isV2`, `generatePassword`. Cualquier cambio ahí debe ir con tests en `OpenCodeServerLogicTest` (y `AgentCatalogNightlyTest` si toca catálogo/sondeo).
+2. **Nunca** añadir `--remote`, OpenTunnel ni `remote true`; `buildConfigureScript` debe escribir `service set remote false` antes que el resto y el enlace de pair debe ser local (`http://<ip>:49374/auth/connect/<token>`). La contraseña no se loguea ni se muestra; usar `redactSecret` en errores y no persistir el enlace de pair.
+3. **Holder y ciclo de vida:** el holder es `bash -lc` de larga duración con centinela `/root/.flatworm/stop`; cualquier parada debe usar `stopHolderInternal` (centinela → espera → `destroyForcibly` + script de limpieza) y liberar locks. La salud se comprueba con `opencode api GET /api/info` (no `service status`). No ejecutar `opencode service set …` con el servicio activo (lo detiene); reconfigurar solo con holder parado.
+4. **Red:** `WifiNetworkObserver` usa `ConnectivityManager` + `LinkProperties` con `TRANSPORT_WIFI` y `NetworkCallback`; nada de permisos de ubicación. Si cambia la IP o se pierde Wi-Fi, el supervisor debe parar, reconfigurar y reiniciar (o quedar en `ESPERANDO_WIFI`).
+5. **Flavor:** lo nuevo solo bajo `BuildConfig.NIGHTLY` o en `src/nightly`; comprobar que `assembleStableDebug` mantiene `dev.flatworm.app`, etiqueta `Flatworm`, OpenCode V1 y sin panel del servidor. No cambiar el workflow estable (`v*`) de forma incompatible; el nightly vive en `.github/workflows/nightly.yml`.
+6. **Spike en host (recomendado antes de tocar proot/OpenCode):** rootfs Alpine 3.22.5 con `proot` estático 5.5.0 (`-q qemu-aarch64` para arm64) + `apk add` base + `npm install -g @opencode/cli`; probar configure → holder → `api /api/info` → `pair --url` → centinela → cleanup y puerto ocupado. Ver `docs/ARQUITECTURA.md` §14.3 y `docs/PRUEBA-MANUAL-NIGHTLY.md`.
+
 ## 6. Flujos críticos (para depurar)
 
 1. **Instalación:** `SetupScreen` → `FlatwormViewModel.install()` → `EnvironmentManager.installFresh()` (Mutex) → `RootfsInstaller.installBase()` (download → extract → configure → base packages → marker) → `AgentManager.install()` por agente (estrategia → probe) → `InstallSummary` → estado `READY`, `Screen.Projects`.
 2. **Sondeo:** `refreshAgentsLive()` → `EnvironmentManager.probeAgents()` → `AgentManager.probe()` → un solo proot `bash -lc` con `probe.sh` + un `fw_probe` por agente → `parseProbeOutput()` → `AgentStatus` + enlaces en `/root/.local/bin`.
 3. **Abrir proyecto:** `openProject()` → reutiliza pestañas o `TerminalSessionManager.createTab()` → `ProotLauncher.interactiveCommand()` → `TerminalSession` (Termux) → al componerse `TerminalPane`, `TerminalView.attachSession()` → `onSizeChanged → updateSize()` → `initializeEmulator()` → JNI `forkpty` + `execvp(libproot.so, argv)`.
-4. **Arranque:** `BootReceiver` → si `prefs.bootAutostart()` → `FlatwormForegroundService.start(ACTION_BOOT)` → `startForeground` inmediato → health check + probe en IO → `ServiceStatusRepository.update(phase)` → notificación + `StateFlow` para la UI.
+4. **Arranque:** `BootReceiver` → si `prefs.bootAutostart()` (o, en nightly, `prefs.openCodeServerAutostart()`) → `FlatwormForegroundService.start(ACTION_BOOT)` → `startForeground` inmediato → health check + probe en IO → `ServiceStatusRepository.update(phase)` → notificación combinada (servicio + estado/URL del servidor nightly) + `StateFlow` para la UI.
 5. **Cierre de sesión:** `requestCloseTab` (confirma si viva) → `closeTab` → `SIGHUP` al grupo + `finishIfRunning()` (SIGKILL al líder) → `--kill-on-exit` limpia trazados → `tabs` StateFlow.
+6. **Servidor OpenCode nightly:** `FlatwormForegroundService.onStartCommand` → `openCodeDaemon.onServiceStarted()` → supervisor en `Dispatchers.IO` → espera Wi-Fi IPv4 + `environment.checkHealth()` Ready + `opencode --version` V2 → `stopHolderInternal` (limpieza) → `buildConfigureScript` (remote false, hostname IP, port 49374, password) → `launcher.startLongRunning(holder)` → `checkHealthy` (`opencode api GET /api/info`) → `ACTIVO` + URL + notificación + locks. Cambio de IP / pérdida de Wi-Fi / ajuste off / `onDestroy` / desinstalación → centinela + `opencode service stop` + limpieza. «Emparejar dispositivo» → `requestPairCode()` → `opencode pair --url http://<ip>:49374` → `PairLinkParser` → estado en memoria 5 min → QR/portapapeles.
 
 Si algo falla en dispositivo, comprueba en este orden: (a) existen `libproot.so` y `libproot-loader.so` en `nativeLibraryDir`; (b) `EnvironmentManager.checkHealth()` devuelve `Ready`; (c) `launcher.execute(distro, "echo ok")` funciona; (d) el sondeo devuelve `INSTALLED` con ruta; (e) la pestaña arranca (si no, mira la salida de error de `TerminalView`, que muestra el fallo de `exec`/proot).
 
@@ -225,20 +258,22 @@ Si algo falla en dispositivo, comprueba en este orden: (a) existen `libproot.so`
 - **Ramas:** `main` protegida conceptualmente; ramas `feat/…`, `fix/…`, `docs/…`; PR con resumen + cómo se probó.
 - **Skill unslop (solo GUI):** instalada en `.opencode/skills/unslop/` (CC BY 4.0, Damir Sokolovsky, <https://github.com/heydamir/unslop>). Úsala únicamente para cambios de la interfaz de la app; no para el terminal, el backend, la documentación ni el contenido que renderiza OpenCode. Si tocas la GUI, carga la skill (o lee su `SKILL.md` + `references/signs.md` y `tokens.md`) y respeta la dirección actual: rampa ink, un solo acento verde usado con moderación, sin mayúsculas con tracking, sin pills ni etiquetas de colores, icono real de marca.
 - **Kotlin:** sin dependencias nuevas salvo justificación (el proyecto es deliberadamente ligero: DI manual, SharedPreferences, `HttpURLConnection`, sin Hilt/Room/Navigation). Coroutines y IO fuera del hilo principal. Comentarios en inglés o español, concisos, explicando el *porqué* (especialmente flags de proot y workarounds de Android).
-- **Versiones:** al cambiar algo visible para el usuario, sube `versionName` (SemVer) y `versionCode` en `app/build.gradle.kts`; actualiza README/docs.
+- **Versiones:** al cambiar algo visible para el usuario, sube `versionName` (SemVer) y `versionCode` en `app/build.gradle.kts`; actualiza README/docs. Los dos flavors comparten `versionName`/`versionCode`; nightly añade `-nightly` y su `applicationIdSuffix`.
 - **Definition of Done:**
-  - [ ] `./gradlew testDebugUnitTest assembleDebug lintDebug` en verde (0 errores de lint).
-  - [ ] Tests nuevos si cambia lógica pura (reglas, parser, extracción, claves).
+  - [ ] `./gradlew clean testDebugUnitTest assembleDebug lintDebug` en verde (0 errores de lint; tests y lint de ambos flavors, APKs stable + nightly).
+  - [ ] Tests nuevos si cambia lógica pura (reglas, parser, extracción, claves, IPv4/settings/pair/plan/backoff/versión).
   - [ ] `docs/ARQUITECTURA.md` y/o `README.md` actualizados si cambia arquitectura, paquetes, agentes o límites.
   - [ ] `AGENTS.md` actualizado si cambia una invariante, un comando o el estado del proyecto.
-  - [ ] Sin secretos, sin `local.properties`, sin `app/build/` en el commit.
-  - [ ] Si toca rootfs/proot/terminal: probado en dispositivo o, como mínimo, simulación host + nota explícita de lo que falta por probar.
+  - [ ] Sin secretos, sin `local.properties`, sin `app/build/` en el commit; nunca commitear tokens/contraseñas/enlaces de pair.
+  - [ ] Si toca rootfs/proot/terminal/nightly LAN: probado en dispositivo o, como mínimo, simulación host + nota explícita de lo que falta por probar (checklist `docs/PRUEBA-MANUAL-NIGHTLY.md`).
+  - [ ] `opencode pair --remote`/OpenTunnel siguen sin invocarse y `remote` se escribe `false`; la estable conserva su comportamiento.
 
 ## 8. Próximos pasos (continuidad)
 
 ### P0 — Validar en Android real (lo primero)
 
-1. **Dispositivo arm64 físico (Android 12–16).** Con `adb`:
+1. **Nightly en dispositivo arm64 físico (Android 12–16)** — seguir **toda** la checklist [`docs/PRUEBA-MANUAL-NIGHTLY.md`](docs/PRUEBA-MANUAL-NIGHTLY.md): instalar `app-nightly-debug.apk` junto a la estable (paquetes/labels distintos), Setup Alpine/Debian con OpenCode V2 (`opencode v2.x.y`; V1 rechazado por `fw_probe`), activar «Servidor OpenCode al encender», comprobar URL/notificación, que escucha solo en IPv4 Wi-Fi (no 127.0.0.1/0.0.0.0), emparejar con QR/enlace desde otro dispositivo de la misma Wi-Fi (un solo uso, 5 min, regenerar), reinicio real (`BOOT_COMPLETED`), apagar/encender Wi-Fi, cambio de IP/DHCP, «Detener servidor»/ajuste off/`onDestroy`, force-stop, Doze/OEM, puerto ocupado, desinstalar entorno, y que no hay contraseña/enlace en logcat. Confirmar que la estable no muestra el panel ni cambia OpenCode V1.
+2. **Estable en dispositivo arm64 físico (Android 12–16).** Con `adb`:
    - Instalar el APK y abrir: debe pedir permiso de notificaciones y mostrar Setup.
    - Instalar **Debian + OpenCode** (y opcionalmente Claude Code). Verificar el log de instalación (progreso, sin errores de apt).
    - Crear proyecto, comprobar Prompt (`/root/projects/<nombre>`), ejecutar `uname -a`, `cat /etc/os-release`, `node --version`, `opencode --version`.
@@ -248,19 +283,20 @@ Si algo falla en dispositivo, comprueba en este orden: (a) existen `libproot.so`
    - Reiniciar el móvil: comprobar notificación persistente «Flatworm · Activo» y estado en la píldora; probar la hoja de servicio (permitir batería, detener/iniciar).
    - Repetir Setup con **Alpine** (más ligero): OpenCode por npm y comprobar que Antigravity aparece deshabilitado («Solo Debian»).
    - Anotar tiempos de descarga/instalación y tamaño real; actualizar README si difieren de las estimaciones.
-2. **Emulador x86_64 API 36** (si hay KVM/AVD disponible): mismo recorrido; valida `amd64`/`x86_64` y `libtermux.so` x86_64.
-3. **Diagnóstico si algo falla:** revisa §6, `adb logcat`, y dentro de la terminal `echo $PATH`, `command -v <agente>`, `/usr/local/lib/flatworm/probe.sh`. Si `proot` no arranca, comprueba que `nativeLibraryDir` contiene los `.so` correctos para la ABI y que el loader está en `PROOT_LOADER`.
+3. **Emulador x86_64 API 36** (si hay KVM/AVD disponible): mismo recorrido; valida `amd64`/`x86_64` y `libtermux.so` x86_64.
+4. **Diagnóstico si algo falla:** revisa §6, `adb logcat`, y dentro de la terminal `echo $PATH`, `command -v <agente>`, `/usr/local/lib/flatworm/probe.sh`. Si `proot` no arranca, comprueba que `nativeLibraryDir` contiene los `.so` correctos para la ABI y que el loader está en `PROOT_LOADER`. Para el servidor nightly: `adb shell run-as dev.flatworm.app.nightly cat files/linux/rootfs/root/.config/opencode/service.json` (¡contiene la contraseña!), `ls -la files/linux/rootfs/root/.flatworm`, `opencode api GET /api/info` y `opencode --version` dentro de la terminal.
 
 ### P0 — Publicar en GitHub y comprobar Actions
 
-4. Crear el repo `flatworm` y subir `main` + tag `v0.1.0` (§9). Verificar que el workflow `Android CI` pasa en GitHub (tests + APK + artifact + release del tag). Si el runner no tiene `sdkmanager` en PATH o falla la instalación de paquetes, ajusta el paso «Install SDK packages» del workflow.
+5. Verificar `Android CI` en `main` (estable) y `Nightly` en la rama `nightly` / `workflow_dispatch` (prerelease `nightly-YYYYMMDD` con `app-nightly-debug.apk` adjunto). Los workflows ya existen; si el runner no tiene `sdkmanager` en PATH o falla la instalación de paquetes, ajusta el paso «Install Android SDK packages».
 
 ### P1 — Endurecer y completar
 
-5. **Release firmado**: keystore en GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`), `signingConfigs.release` en `app/build.gradle.kts` (hoy release va sin firmar/minify off) y paso de CI para publicar un `app-release.apk`. Subir `versionCode`/`versionName` en cada release.
-6. **Probar en dispositivo con páginas de 16 KB** (si hay acceso): confirmar que `libtermux.so` recompilado y los `libproot*.so` cargan; el lint ya no debe avisar `Aligned16KB`.
-7. **Tests automáticos del bootstrap sin dispositivo** (opcional): script que repita la simulación host con proot estático (Alpine/Debian x86_64) para regresiones de listas de paquetes y de `probe.sh`.
-8. **Tests instrumentados / Compose UI** para el flujo Setup → Projects → Terminal (necesitan emulador; no hay en CI actual).
+6. **Release firmado**: keystore en GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`), `signingConfigs.release` en `app/build.gradle.kts` (hoy release va sin firmar/minify off) y paso de CI para publicar un `app-release.apk`. Subir `versionCode`/`versionName` en cada release.
+7. **Probar en dispositivo con páginas de 16 KB** (si hay acceso): confirmar que `libtermux.so` recompilado y los `libproot*.so` cargan; el lint ya no debe avisar `Aligned16KB`.
+8. **Tests automáticos del bootstrap sin dispositivo** (opcional): script que repita la simulación host con proot estático (Alpine/Debian x86_64) para regresiones de listas de paquetes y de `probe.sh`.
+9. **Tests instrumentados / Compose UI** para el flujo Setup → Projects → Terminal y panel nightly (necesitan emulador; no hay en CI actual).
+10. **Endurecer nightly:** valorar `opencode service set env` necesario, reconexión ante Wi-Fi local sin Internet, y promoción de nightly a estable cuando la checklist de dispositivo pase (subiendo versión/versionCode).
 
 ### P2 — Ideas de producto (no urgentes)
 
@@ -290,8 +326,9 @@ git switch main && git pull
 git tag -a v0.1.3 -m "Flatworm 0.1.3" && git push origin v0.1.3   # build + GitHub Release con APK
 ```
 
-- El workflow `Android CI` se dispara en push a `main`/`master`, en PR, en `workflow_dispatch` y en tags `v*`. En los tags, el job `release` (con `permissions: contents: write`) descarga el artefacto y crea/actualiza el Release usando `gh` CLI con `github.token`; no hace falta ningún secreto extra.
-- **Notas del workflow:** no usa `android-actions/setup-android` (su v3 fallaba al pedir el paquete `tools`, ya inexistente); instala `platforms;android-36`, `build-tools;35.0.0` y `platform-tools` con el `sdkmanager` preinstalado del runner. Si se cambia `compileSdk`/`buildToolsVersion`, actualiza esa línea.
+- El workflow `Android CI` se dispara en push a `main`/`master`, en PR, en `workflow_dispatch` y en tags `v*`. En los tags, el job `release` (con `permissions: contents: write`) descarga el artefacto y crea/actualiza el Release usando `gh` CLI con `github.token`; no hace falta ningún secreto extra. Publica el APK **estable** (`dist/app-debug.apk`).
+- `.github/workflows/nightly.yml` se dispara con cron diario (`0 3 * * *` UTC), push a la rama `nightly` y `workflow_dispatch`; publica/actualiza una **prerelease** con tag `nightly-YYYYMMDD` (fecha UTC, `prerelease: true`) y adjunta `app-nightly-debug.apk`. Los pushes a `main` no disparan nightly; la rama `nightly` apunta al mismo commit que `main` cuando se quiere publicar nightly de ese estado. Para forzar una nightly: `git push origin main:nightly` o `gh workflow run nightly.yml --ref nightly`.
+- **Notas de workflows:** no usan `android-actions/setup-android` (su v3 fallaba al pedir el paquete `tools`, ya inexistente); instalan `platforms;android-36`, `build-tools;35.0.0` y `platform-tools` con el `sdkmanager` preinstalado del runner. Si se cambia `compileSdk`/`buildToolsVersion`, actualiza esa línea en ambos workflows. Para crear el tag/release nightly manualmente (no hace falta, lo hace el workflow) se usaría `gh release create nightly-YYYYMMDD ... --prerelease`.
 - **Autenticación:** no guardes tokens en el repo ni en `git remote` (URL con token). Usa `gh auth login`, un credential helper o `git -c http.https://github.com/.extraheader=...` de forma puntual.
 - No subas `local.properties` (está ignorado; cada máquina/CI usa su SDK).
 - Si el repo pasa a privado, Actions sigue funcionando; el Release necesita `permissions: contents: write` (ya está en el workflow para el job `release`).
@@ -309,10 +346,33 @@ git tag -a v0.1.3 -m "Flatworm 0.1.3" && git push origin v0.1.3   # build + GitH
 - **Instalación de agentes por estrategias + verificación en vivo**: los instaladores oficiales mienten o cambian; el sondeo real es la única verdad.
 - **Tests con rootfs reales opt-in** (`assumeTrue` + variables de entorno): CI rápido y sin red pesada, pero permite validar extracción real cuando se tienen los tarballs.
 - **Simulación con proot estático en host** como antesala a la prueba en dispositivo: permitió validar listas de paquetes, apt/apk y `probe.sh` sin Android.
+- **Canal nightly como product flavor** (no buildType ni APK aparte): `applicationIdSuffix ".nightly"` da instalación paralela, datos/rootfs/prefs/proyectos separados y etiqueta propia con el mismo código; `BuildConfig.NIGHTLY` aísla las funciones nuevas y la estable no cambia.
+- **Servidor OpenCode opt-in y apagado por defecto**: expone un puerto en la Wi-Fi local y consume batería con WakeLock/WifiLock; activarlo debe ser una decisión explícita. El ajuste también arranca el FGS al encender (`BootReceiver` lo considera junto a `bootAutostart`).
+- **Holder proot de larga duración + centinela `/root/.flatworm/stop` + limpieza idempotente**: el demonio de `opencode service start` es hijo desacoplado que proot sigue trazando; un one-shot lo mataría con `--kill-on-exit` y un `SIGKILL` a proot deja huérfanos. El centinela permite parada limpia en ~1 s; `destroyForcibly` + `opencode service stop` + kill por marca de cmdline cubre fallos.
+- **Salud por `opencode api GET /api/info`** (no `service status`): verificado en spike; `service status` devolvió `stopped` bajo QEMU arm64 con el servidor vivo, mientras `/api/info` responde JSON autenticado con `version`/`urls` en x64 y arm64.
+- **Sin `--remote`/OpenTunnel**: hito estrictamente LAN; `hostname` = IPv4 Wi-Fi de `LinkProperties`, `remote false` siempre, enlace `pair` local de un solo uso y 5 min generado solo bajo demanda.
+- **ZXing core 3.5.3** para el QR del enlace de emparejamiento (JVM puro, sin Play Services ni dependencias Android pesadas).
 
 ## 11. Licencias
 
 - Código original: MIT (`LICENSE`).
 - `proot` y su loader (binarios en `jniLibs`): GPL (ver `THIRD_PARTY_NOTICES.md`); se distribuyen como ejecutables separados dentro del APK.
 - AAR de Termux: Apache-2.0 (vendorizadas; la de `terminal-emulator` con `libtermux.so` recompilado).
+- ZXing core (`com.google.zxing:core`): Apache-2.0.
 - Resto de dependencias: ver `THIRD_PARTY_NOTICES.md`.
+
+## 12. Checklist de prueba manual en dispositivo (nightly)
+
+La checklist completa, con comandos `adb`, ejemplos `curl` y casos de error, está en
+[`docs/PRUEBA-MANUAL-NIGHTLY.md`](docs/PRUEBA-MANUAL-NIGHTLY.md). Resumen de aceptación:
+
+- [ ] `app-nightly-debug.apk` se instala junto a `app-stable-debug.apk` (`dev.flatworm.app.nightly` / `dev.flatworm.app`), etiquetas `Flatworm Nightly` / `Flatworm`.
+- [ ] Setup Alpine (y Debian) instala **OpenCode V2** (`opencode --version` → `opencode v2.x.y`); V1 sale `UNUSABLE` en el sondeo; la estable sigue con V1 y sin panel nightly.
+- [ ] «Servidor OpenCode al encender» (off por defecto) → `Activo`, URL `http://<ip-wifi>:49374` en panel y notificación, escucha solo en esa IPv4 (no `127.0.0.1`/`0.0.0.0`/datos móviles).
+- [ ] «Emparejar dispositivo» → QR + enlace `http://<ip-wifi>:49374/auth/connect/<token>` válido para un dispositivo de la misma Wi-Fi; un solo uso, caduca en 5 min, se puede regenerar/copiar.
+- [ ] Reinicio real: tras desbloquear, notificación y servidor activos sin abrir la app (si el ajuste está activo; tras force-stop hay que abrir la app).
+- [ ] Wi-Fi off → `En espera de Wi-Fi` sin procesos huérfanos; Wi-Fi on / cambio de IP → reconfigura y vuelve a `Activo` con la URL nueva.
+- [ ] Desactivar ajuste / «Detener servidor» / destruir FGS / desinstalar entorno → holder y demonio muertos, puerto libre, locks liberados.
+- [ ] Puerto ocupado → `Error` con mensaje de puerto y backoff; al liberarlo se recupera.
+- [ ] Sin contraseña ni enlaces `auth/connect` en logcat, notificación, UI fuera del panel, commits ni docs; `remote` queda en `false` y nunca se ejecuta `pair --remote`.
+- [ ] `Nightly` en verde en GitHub Actions con prerelease `nightly-YYYYMMDD` (`prerelease: true`) y `app-nightly-debug.apk` adjunto; `Android CI` y release `v*` estables siguen funcionando.

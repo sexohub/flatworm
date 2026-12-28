@@ -37,6 +37,7 @@ default 4 KB alignment for armeabi-v7a/x86) so the 64-bit libraries are
 | Kotlin, kotlinx.coroutines | Apache-2.0 | <https://kotlinlang.org> |
 | Apache Commons Compress | Apache-2.0 | <https://commons.apache.org/proper/commons-compress/> |
 | XZ for Java (`org.tukaani:xz`) | Public domain | <https://tukaani.org/xz/java.html> |
+| ZXing core (`com.google.zxing:core`, QR for nightly pairing links) | Apache-2.0 | <https://github.com/zxing/zxing> |
 | JUnit 4 (tests only) | EPL-1.0 | <https://junit.org/junit4/> |
 | Gradle | Apache-2.0 | <https://gradle.org> |
 
@@ -49,7 +50,9 @@ default 4 KB alignment for armeabi-v7a/x86) so the 64-bit libraries are
   <https://images.linuxcontainers.org>.
 - Coding agents (OpenCode, Claude Code, Antigravity CLI, Grok CLI, Codex CLI):
   installed on demand from their official distribution channels and subject to
-  their own licenses and terms.
+  their own licenses and terms. Stable installs OpenCode V1 (`opencode-ai`);
+  nightly installs OpenCode V2 (`@opencode/cli`, including the musl builds for
+  Alpine) and uses its `service` / `pair` commands locally.
 
 
 ## Development-only tools (not bundled in the APK)
