@@ -59,7 +59,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.termux.view.TerminalView
+import dev.flatworm.app.BuildConfig
 import dev.flatworm.app.agents.AgentCatalog
 import dev.flatworm.app.terminal.SpecialKey
 import dev.flatworm.app.terminal.TerminalModifiers
@@ -92,6 +95,7 @@ import dev.flatworm.app.ui.Screen
 import dev.flatworm.app.ui.components.FwConfirmDialog
 import dev.flatworm.app.ui.components.MonoText
 import dev.flatworm.app.ui.components.StatusDot
+import dev.flatworm.app.ui.files.FilesPane
 import dev.flatworm.app.ui.theme.Amber
 import dev.flatworm.app.ui.theme.Border
 import dev.flatworm.app.ui.theme.BorderBright
@@ -131,8 +135,11 @@ fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
     var termView by remember { mutableStateOf<TerminalView?>(null) }
     val focusRequester = remember { FocusRequester() }
 
-    // System back gesture/button: back to Projects, sessions keep running.
-    BackHandler { vm.leaveTerminal() }
+    // System back: inside Archivos it selects/goes up first; otherwise back
+    // to Projects. Sessions keep running in both cases.
+    BackHandler {
+        if (state.files.open) vm.filesHandleBack() else vm.leaveTerminal()
+    }
 
     // Switching tabs clears half-armed modifiers.
     LaunchedEffect(activeTab?.id) {
@@ -172,7 +179,9 @@ fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
             state = state,
             tabs = tabs,
             activeTabId = activeTab?.id,
+            filesOpen = state.files.open,
             onBack = vm::leaveTerminal,
+            onToggleFiles = vm::toggleFilesPane,
             onSelect = vm::selectTab,
             onClose = vm::requestCloseTab,
             onNewShell = { vm.newTab(null) },
@@ -185,7 +194,15 @@ fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
                 .fillMaxWidth()
                 .background(ConsoleBg),
         ) {
-            if (activeTab != null) {
+            if (state.files.open) {
+                // Nightly-only Archivos pane. The terminal tab stays alive in
+                // the application-scoped session manager while detached.
+                FilesPane(
+                    state = state,
+                    vm = vm,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 2.dp),
+                )
+            } else if (activeTab != null) {
                 val session = vm.sessionFor(activeTab.id)
                 if (session != null) {
                     TerminalPane(
@@ -230,29 +247,31 @@ fun TerminalScreen(state: FlatwormUiState, vm: FlatwormViewModel) {
             }
         }
 
-        TerminalKeyRow(
-            enabled = activeTab != null && !activeTab.exited,
-            modifiers = modifiers,
-            lineMode = lineMode,
-            onToggleLineMode = { lineMode = !lineMode },
-            onKey = { key ->
-                if (activeTab != null) vm.sendSpecialKey(activeTab.id, key, modifiers)
-            },
-        )
-
-        if (lineMode) {
-            LineInputBar(
-                value = lineText,
-                onValueChange = { lineText = it },
+        if (!state.files.open) {
+            TerminalKeyRow(
                 enabled = activeTab != null && !activeTab.exited,
-                focusRequester = focusRequester,
-                onSubmit = {
-                    if (activeTab != null) {
-                        vm.sendLine(activeTab.id, lineText)
-                        lineText = ""
-                    }
+                modifiers = modifiers,
+                lineMode = lineMode,
+                onToggleLineMode = { lineMode = !lineMode },
+                onKey = { key ->
+                    if (activeTab != null) vm.sendSpecialKey(activeTab.id, key, modifiers)
                 },
             )
+
+            if (lineMode) {
+                LineInputBar(
+                    value = lineText,
+                    onValueChange = { lineText = it },
+                    enabled = activeTab != null && !activeTab.exited,
+                    focusRequester = focusRequester,
+                    onSubmit = {
+                        if (activeTab != null) {
+                            vm.sendLine(activeTab.id, lineText)
+                            lineText = ""
+                        }
+                    },
+                )
+            }
         }
     }
 
@@ -275,7 +294,9 @@ private fun TerminalSessionBar(
     state: FlatwormUiState,
     tabs: List<TerminalTabInfo>,
     activeTabId: String?,
+    filesOpen: Boolean,
     onBack: () -> Unit,
+    onToggleFiles: () -> Unit,
     onSelect: (String) -> Unit,
     onClose: (String) -> Unit,
     onNewShell: () -> Unit,
@@ -303,6 +324,11 @@ private fun TerminalSessionBar(
                 tint = Ink,
                 modifier = Modifier.size(22.dp),
             )
+        }
+        // Nightly-only Archivos tab, fixed next to the session chips like Kai Build.
+        if (BuildConfig.NIGHTLY) {
+            FilesTabChip(selected = filesOpen, onClick = onToggleFiles)
+            Spacer(Modifier.width(6.dp))
         }
         LazyRow(
             state = listState,
@@ -383,6 +409,46 @@ private fun TerminalSessionBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FilesTabChip(selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(shape)
+            .background(if (selected) Surface2 else Color.Transparent)
+            .border(1.dp, if (selected) BorderBright else Color.Transparent, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(14.dp)) {
+            val w = size.width
+            val h = size.height
+            drawRoundRect(
+                color = Amber,
+                topLeft = Offset(w * 0.04f, h * 0.16f),
+                size = Size(w * 0.40f, h * 0.24f),
+                cornerRadius = CornerRadius(w * 0.08f),
+            )
+            drawRoundRect(
+                color = Amber,
+                topLeft = Offset(w * 0.04f, h * 0.30f),
+                size = Size(w * 0.92f, h * 0.56f),
+                cornerRadius = CornerRadius(w * 0.12f),
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = "Archivos",
+            color = if (selected) Ink else Secondary,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+        )
     }
 }
 

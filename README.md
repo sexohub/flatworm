@@ -23,6 +23,7 @@
 - **Agentes:** OpenCode, Claude Code, Antigravity CLI (`agy`), Grok CLI y Codex CLI. Cada uno se instala con su método oficial (con estrategias de reserva) y **solo cuenta como instalado si el binario existe, es ejecutable y responde a `--version` dentro del rootfs**. En **nightly**, OpenCode es **V2** (`npm install -g @opencode/cli@2`, con `curl -fsSL https://opencode.ai/v2/install | bash` como reserva) y el sondeo exige `opencode v2.x.y` (rechaza V1); la estable mantiene `opencode-ai` V1.
 - **Arranque automático:** `BootReceiver` (`BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`) lanza un `ForegroundService` con notificación persistente, tipo `specialUse`. La app muestra su estado (Activo / En espera / Iniciando / Error / Detenido) y una guía para quitar restricciones de batería, con accesos directos a los ajustes.
 - **Servidor OpenCode V2 en LAN (solo nightly, opt-in):** ajuste **«Servidor OpenCode al encender»** (desactivado por defecto). Un `OpenCodeDaemonManager` en ámbito de aplicación espera a que el entorno esté listo y haya IPv4 Wi-Fi, configura `opencode service set hostname <ip>`, `port 49374`, `remote false` y una contraseña aleatoria persistida en prefs privadas, y mantiene un **holder proot de larga duración** (`opencode service start` + centinela de parada) supervisado con `opencode api GET /api/info` y backoff. Publica estado (`Detenido / En espera de Wi-Fi / Iniciando / Activo / Error`) y URL `http://<ip>:49374` en notificación y hoja de servicio. Con el servidor activo, **«Emparejar dispositivo»** ejecuta bajo demanda `opencode pair --url http://<ip>:49374`, extrae el enlace de un solo uso (5 min) y lo muestra para copiar y como QR (ZXing). Nunca se usa `pair --remote` ni OpenTunnel; `remote` queda en `false`. Si se pierde el Wi-Fi, cambia la IP o se desactiva el ajuste/servicio, el holder se detiene limpiamente. Mientras está activo mantiene `WakeLock` parcial + `WifiLock` (consume batería; se indica en la UI y la notificación).
+- **Archivos (solo nightly):** pestaña **«Archivos»** en la barra de sesiones del terminal (estilo Kai Build) para explorar `/root`, `/root/projects`, `/tmp` y el resto del rootfs sin pasar por proot: migas de pan, subir, actualizar, crear carpeta/archivo, renombrar y eliminar (con confirmación; los montajes y las carpetas de proyecto están protegidos). **Compartir** archivos sueltos o varios con el selector de Android (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` vía `FileProvider`, permiso temporal de solo lectura) y **carpetas como ZIP** generado en caché con progreso y cancelación; **«Guardar en el teléfono»** con SAF (documento para archivos/ZIP, árbol para una carpeta) y **«Abrir con»**. Sin permisos nuevos de almacenamiento y sin tocar la estable (`BuildConfig.NIGHTLY`, `src/nightly/AndroidManifest.xml`).
 - **Aislamiento:** el rootfs vive en `filesDir/linux/rootfs` (almacenamiento privado). Lo único que se monta es la carpeta de proyectos en `/root/projects` (más `/dev`, `/proc`, `/sys` y un `/tmp` privado). `/root` permanece dentro del rootfs, donde los binarios de agentes sí se pueden ejecutar.
 
 ## Capturas de la arquitectura
@@ -55,7 +56,9 @@ flatworm/
 ├── app/
 │   ├── build.gradle.kts                 flavors stable / nightly (applicationIdSuffix .nightly)
 │   └── src/
+│       ├── nightly/AndroidManifest.xml  FileProvider de Archivos (solo nightly)
 │       ├── nightly/res/values/strings.xml   etiqueta "Flatworm Nightly"
+│       ├── nightly/res/xml/file_paths.xml   rutas compartibles (rootfs, proyectos, tmp, ZIPs)
 │       ├── main/
 │       │   ├── AndroidManifest.xml
 │       │   ├── libs/                    terminal-view + terminal-emulator v0.118.3 (AAR locales)
@@ -71,6 +74,9 @@ flatworm/
 │       │       │                        TarExtractor, GuestBootstrap, ProotLauncher,
 │       │       │                        RootfsInstaller, EnvironmentManager
 │       │       ├── agents/              AgentCatalog, AgentManager (instalación + live probe)
+│       │       ├── files/               GuestPath, GuestFileSystem (rutas/symlinks del guest),
+│       │       │                        FileSharing (planes MIME/ZIP/caché), FolderZipper,
+│       │       │                        ShareIntents (FileProvider), SafExporter
 │       │       ├── opencode/            OpenCodeDaemonManager, WifiNetworkObserver, ServerLocks,
 │       │       │                        OpenCodeServerLogic (comandos/parseo puros), QrCodeEncoder
 │       │       ├── projects/            ProjectStore + ProjectRules
@@ -78,7 +84,8 @@ flatworm/
 │       │       ├── service/             BootReceiver, FlatwormForegroundService,
 │       │       │                        ServiceStatusRepository, Notifications, BatteryHelper
 │       │       ├── ui/                  FlatwormViewModel, FlatwormUiState, FlatwormRoot,
-│       │       │                        ServiceSheet, theme/, components/, setup/, projects/, terminal/
+│       │       │                        ServiceSheet, theme/, components/, setup/, projects/,
+│       │       │                        terminal/, files/ (FilesPane, solo nightly)
 │       │       └── util/                FileOps (borrado sin seguir symlinks), ShellText
 │       └── test/java/dev/flatworm/app/  tests JVM (reglas, ABI, tar, claves, probe, rootfs real opt-in)
 ├── docs/ARQUITECTURA.md
@@ -134,7 +141,8 @@ FLATWORM_TEST_DEBIAN_TARBALL=/ruta/debian-bookworm-arm64-rootfs.tar.xz \
 
 ## Verificación realizada
 
-- `./gradlew clean testDebugUnitTest assembleDebug lintDebug`: **BUILD SUCCESSFUL**; **46 tests** por flavor (44 se ejecutan siempre; 2 `RealRootfsExtractionCheck` opt-in se saltan sin tarballs), 0 fallos; `lintStableDebug` y `lintNightlyDebug` con **0 errores** (40 avisos, principalmente versiones más nuevas disponibles).
+- Última verificación completa de Gradle (previa a Archivos): `./gradlew clean testDebugUnitTest assembleDebug lintDebug`: **BUILD SUCCESSFUL**; 46 tests por flavor, 0 fallos; `lintStableDebug` y `lintNightlyDebug` con **0 errores** (40 avisos, principalmente versiones más nuevas disponibles).
+- Archivos (solo nightly): **26 tests JVM nuevos** (`GuestPathTest`, `GuestFileSystemTest`, `FolderZipperTest`, `FileSharingTest`) compilados y ejecutados en host con `kotlinc` + JUnit (**26/26**); con ellos la suite queda en **72 tests por flavor** (70 se ejecutan siempre, 2 `RealRootfsExtractionCheck` opt-in). La verificación completa `./gradlew clean testDebugUnitTest assembleDebug lintDebug` de este cambio queda pendiente de ejecutar en CI/máquina con JDK 17 + Android SDK.
 - APKs debug: `app-stable-debug.apk` (`dev.flatworm.app`, `0.1.6`, etiqueta `Flatworm`, ~13,5 MB) y `app-nightly-debug.apk` (`dev.flatworm.app.nightly`, `0.1.6-nightly`, etiqueta `Flatworm Nightly`, ~13,5 MB), instalables a la vez.
 - **Spike real OpenCode V2 en Alpine 3.22.5 bajo proot** (arm64 con QEMU user-mode de escritorio y x86_64 nativo, rootfs real, `npm install -g @opencode/cli` → `opencode v2.6.7`):
   - `opencode service set remote false|hostname <ip>|port 49374|password …` escribe `/root/.config/opencode/service.json`; cambiar un ajuste detiene el servicio.
@@ -173,7 +181,7 @@ Los binarios de proot vienen de [`ahmed-alnassif/proot`](https://github.com/ahme
 | `ACCESS_WIFI_STATE` + `CHANGE_WIFI_STATE` | `WifiLock` mientras el servidor nightly está activo |
 | `WAKE_LOCK` | `WakeLock` parcial mientras el servidor nightly está activo (se libera al parar) |
 
-No se pide acceso a almacenamiento externo ni permiso de ubicación: los proyectos viven en el directorio de archivos externos propio de la app (`Android/data/dev.flatworm.app[.nightly]/files/projects`) y el rootfs en almacenamiento interno privado. La IP Wi-Fi se obtiene sin permisos de ubicación.
+No se pide acceso a almacenamiento externo ni permiso de ubicación: los proyectos viven en el directorio de archivos externos propio de la app (`Android/data/dev.flatworm.app[.nightly]/files/projects`) y el rootfs en almacenamiento interno privado. La IP Wi-Fi se obtiene sin permisos de ubicación. **Archivos (nightly)** tampoco añade permisos: comparte con `FileProvider` (`${applicationId}.files`, `exported=false`, grants temporales de solo lectura) y exporta con el selector SAF del sistema.
 
 ## Limitaciones en una ojeada
 
@@ -183,6 +191,7 @@ No se pide acceso a almacenamiento externo ni permiso de ubicación: los proyect
 - El APK incluye binarios nativos para `arm64-v8a`, `armeabi-v7a`, `x86_64` y `x86`. Debian no tiene imagen `i386` en el índice LXC usado: en `x86` solo Alpine.
 - Tras un *force-stop* manual, Android no entrega `BOOT_COMPLETED` hasta que se abre la app otra vez.
 - **Nightly / servidor OpenCode:** solo escucha en la IPv4 de la Wi-Fi local (`remote false`, sin OpenTunnel ni `pair --remote`); no es accesible por datos móviles ni desde Internet. El servidor y el holder proot consumen batería mientras están activos (`WakeLock` parcial + `WifiLock`); el ajuste está desactivado por defecto y se recomienda aplicar la guía de batería. El enlace de emparejamiento caduca a los 5 minutos y es de un solo uso; hay que generar otro. La build nightly es debug y se publica como prerelease diaria; la estable no cambia de comportamiento.
+- **Nightly / Archivos:** Android no comparte carpetas por el selector: se envían como ZIP (en `cacheDir/share`, podado por edad/tamaño; los grandes tardan y ocupan espacio temporal). Otras apps solo ven los archivos que Flatworm les concede o exporta; no exploran el rootfs por su cuenta. Algunas apps rechazan ZIPs o proveedores desconocidos: usa «Guardar en el teléfono» (SAF) como alternativa. El navegador ve el Linux de Flatworm (`/root`, `/root/projects`, `/tmp` y rootfs), no el almacenamiento del teléfono; no ejecuta ni edita archivos.
 
 ## Créditos y licencia
 

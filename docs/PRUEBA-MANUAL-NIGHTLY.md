@@ -170,3 +170,63 @@ adb logcat -d | grep -iE 'flatworm|opencode' | grep -iE 'password|auth/connect' 
 - Workflow `Android CI` (estable): sigue publicando `app-debug.apk` en releases
   `v*` sin cambios de comportamiento; el APK estable conserva
   `dev.flatworm.app`, etiqueta `Flatworm` y versión `0.1.6`.
+
+## 8. Archivos (pestaña solo nightly: explorar, compartir y exportar)
+
+Instala el APK nightly junto a la estable y abre un proyecto. En la barra de
+sesiones debe aparecer el chip **Archivos** (en la estable **no** existe).
+Entra en Archivos (empieza en `/root`) y comprueba:
+
+- **Navegación:** se ven `.android`, `.config`, `.local`, `.ssh`, `projects`…;
+  migas de pan pulsables y flecha de subir; `..` no sale del guest; `/proc`,
+  `/sys` y `/dev` no aparecen en `/`; `Actualizar` relee tras crear algo desde
+  la terminal; una carpeta vacía muestra «Carpeta vacía»; un enlace roto se
+  muestra como «Enlace roto» sin romper la lista.
+- **Symlinks:** crea en la terminal `ln -s /etc/hostname /root/enlace` y
+  `ln -s ../etc/hosts /root/relativo`; ambos deben listarse como enlace y al
+  abrirlos/compartirlos deben apuntar dentro del rootfs (nunca a `/etc` de
+  Android).
+- **Compartir archivo:** `⋯` → Compartir en un `.txt`/`.png` → selector de
+  Android con apps compatibles; el receptor abre el contenido (no hace falta
+  permiso de almacenamiento). Prueba también «Abrir con» tocando el archivo.
+- **Compartir varios archivos:** pulsación larga → selecciona 2–3 archivos →
+  Compartir → llegan como adjuntos múltiples (`ACTION_SEND_MULTIPLE`).
+- **Compartir carpeta:** selecciona una carpeta (o proyecto entero, p. ej.
+  `/root/projects/<proyecto>`) → Compartir → aparece «Preparando ZIP…» con
+  progreso; al terminar se abre el selector con un `.zip`. Cancela a mitad y
+  verifica que el ZIP parcial desaparece de `cacheDir/share`; compartir un
+  proyecto grande debe seguir funcionando y luego podar la caché (24 h/200 MB).
+- **ZIP y archivos grandes:** comprueba que el ZIP contiene la carpeta raíz,
+  subcarpetas vacías y archivos ocultos, y que **no** incluye symlinks.
+- **Guardar en el teléfono (SAF):**
+  - un archivo → «Guardar en el teléfono» → elige Descargas → aparece el
+    archivo;
+  - una carpeta → elige una carpeta destino → se copia el árbol real (sin
+    symlinks ni especiales);
+  - varios elementos → se guarda un único ZIP;
+  - cancela el selector → no debe quedar ningún diálogo de progreso colgado.
+- **Crear / renombrar / eliminar:** `+` → Nueva carpeta / Nuevo archivo;
+  renombrar con cambio solo de mayúsculas/minúsculas dentro de un proyecto
+  (`File.txt` → `file.txt`) sin duplicar; eliminar pide confirmación y un
+  symlink se borra sin borrar su destino. Intentar renombrar/eliminar una
+  carpeta directamente bajo `/root/projects` debe rechazarse con el aviso de
+  que se gestiona desde Proyectos; dentro de ella sí se puede.
+- **Ciclo de vida:** rotación durante el diálogo de crear/renombrar o durante
+  el ZIP; atrás en Archivos limpia selección → sube carpeta → vuelve al
+  terminal (la sesión sigue viva); salir del terminal a Proyectos con un ZIP en
+  curso lo cancela y limpia; desinstalar el entorno con Archivos abierto no
+  deja trabajos pendientes.
+- **Privacidad y manifiesto:**
+  ```bash
+  adb shell dumpsys package dev.flatworm.app.nightly | grep -i -A3 'dev.flatworm.app.nightly.files' || true
+  adb shell dumpsys package dev.flatworm.app | grep -i 'dev.flatworm.app.files' && echo "ERROR: provider en estable"
+  ```
+  - El `FileProvider` nightly debe estar `exported=false` con
+    `grantUriPermissions=true`; los grants son temporales de solo lectura.
+  - No debe pedirse ningún permiso nuevo de almacenamiento (la app sigue sin
+    `READ_EXTERNAL_STORAGE`/`WRITE_EXTERNAL_STORAGE`/`MANAGE_EXTERNAL_STORAGE`).
+  - En logcat/notificación/UI no deben aparecer rutas internas innecesarias ni
+    secretos; los archivos de `.ssh`/`auth.json` solo se comparten si el
+    usuario los elige explícitamente.
+  - La estable conserva exactamente su barra de sesiones sin chip Archivos y
+    sin provider `dev.flatworm.app.files`.

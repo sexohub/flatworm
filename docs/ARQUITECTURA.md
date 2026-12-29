@@ -57,6 +57,7 @@ Un solo módulo Gradle (`:app`) con capas separadas por paquete. Cada borde es u
 | `linux` | Ciclo de vida del rootfs, proot, descarga/extracción, salud del entorno | `RootfsInstaller`, `ProotLauncher`, `TarExtractor`, `RootfsDownloader`, `GuestBootstrap`, `EnvironmentManager`, `Distro`, `DeviceArch`, `RootfsPaths` |
 | `agents` | Catálogo, instalación con estrategias, sondeo en vivo, enlaces | `AgentCatalog`, `AgentManager`, `AgentStatus` |
 | `opencode` | Servidor OpenCode V2 LAN (solo nightly): supervisión, red, locks, lógica pura y QR | `OpenCodeDaemonManager`, `WifiNetworkObserver`, `ServerLocks`, `OpenCodeServerLogic`, `QrCodeEncoder` |
+| `files` | Archivos (solo nightly): rutas/symlinks con semántica del guest, compartir y exportar | `GuestPath`, `GuestFileSystem`, `FileSharing` (`SharePlanner`, `FileMimeTypes`, `ShareCache`), `FolderZipper`, `ShareIntents`, `SafExporter` |
 | `projects` | Listar/crear/renombrar/eliminar carpetas de proyecto | `ProjectStore`, `ProjectRules` |
 | `terminal` | Sesiones PTY, pestañas, codificación de teclas, vista Termux | `TerminalSessionManager`, `TerminalKeys`, `ComposeTerminal` |
 | `service` | Arranque en `BOOT_COMPLETED`, foreground service, estado y batería | `BootReceiver`, `FlatwormForegroundService`, `ServiceStatusRepository`, `Notifications`, `BatteryHelper` |
@@ -90,6 +91,8 @@ sealed interface Screen {
 La UI consume `state` con `collectAsStateWithLifecycle()`. Las noticias puntuales viajan en `state.notice` y se muestran con `SnackbarHost`.
 
 En nightly, el ViewModel colecciona además `OpenCodeDaemonManager.status` y `.pair` en `FlatwormUiState.openCodeServer` / `openCodePair`, siembra `openCodeAutostart` desde `Prefs` y expone `setOpenCodeAutostart`, `stopOpenCodeServer`, `generateOpenCodePair` y `postNotice`. La hoja de servicio muestra el panel `OpenCodeServerPanel` solo si `BuildConfig.NIGHTLY`; la estable no lo compone.
+
+También en nightly, `TerminalScreen` añade un chip fijo **«Archivos»** en la barra de sesiones (`FilesUi.open`): el `Box` central muestra `FilesPane` en lugar de `TerminalPane` (las sesiones siguen vivas y se reenganchan al volver), se oculta la fila de teclas y el estado vive en `FlatwormUiState.files`. No es un cuarto estado de `Screen`: sigue siendo un sub-modo de `Screen.Terminal`. El sistema atrás primero limpia selección, luego sube de carpeta y en `/` vuelve al terminal. Los requests de sistema (`intentRequest` para el selector de compartir/abrir y `exportRequest`/`activeExport` para SAF) se consumen en `FlatwormRoot`, que es quien tiene el contexto de Activity y los launchers.
 
 ---
 
@@ -572,3 +575,39 @@ Conclusión de diseño: holder proot de larga duración + centinela + limpieza `
 ### 14.5 Pendiente de dispositivo
 
 Todo lo que depende de Android real (ConnectivityManager/LinkProperties, callbacks de red, WakeLock/WifiLock, `BOOT_COMPLETED`, notificación, QR/emparejamiento desde otro dispositivo, Doze/OEM, force-stop) está pendiente y se prueba con la checklist [`docs/PRUEBA-MANUAL-NIGHTLY.md`](PRUEBA-MANUAL-NIGHTLY.md). La build nightly es debug y se distribuye como prerelease.
+
+---
+
+## 15. Archivos (solo nightly)
+
+### 15.1 Acceso al filesystem del guest sin proot
+
+El navegador lee los mismos directorios que ve el guest, directamente desde el proceso Android (mismo UID que proot, sin root ni one-shot):
+
+| Ruta guest | Ruta host |
+| --- | --- |
+| `/` … rootfs | `filesDir/linux/rootfs/…` |
+| `/root` | `filesDir/linux/rootfs/root` |
+| `/root/projects` | `getExternalFilesDir()/projects` (o `filesDir/projects` como fallback) |
+| `/tmp` | `filesDir/linux/tmp` |
+| `/proc`, `/sys`, `/dev` | virtuales de proot: no navegables (se ocultan en `/`) |
+
+`GuestPath` (puro) normaliza rutas absolutas con `..` limitado a `/`, valida nombres y marca rutas virtuales/protegidas. `GuestFileSystem` recorre el path componente a componente en **espacio guest**: si un componente es symlink, lee su destino y lo expande con raíz `/` del guest (los destinos absolutos tipo `/usr/bin/x` apuntan al rootfs, nunca al `/usr/bin` de Android); los enlaces relativos se resuelven respecto a su carpeta; hay límite de 40 saltos y los bucles se reportan como enlaces rotos. Solo al final mapea el path guest a `File` del host, de modo que `..` no puede escalar al padre real de `projectsDir`. Los borrados usan `deleteTreeNoFollow` y los enlaces se borran sin tocar su destino (`resolve(..., followLast = false)`).
+
+Rutas protegidas frente a renombrar/eliminar desde Archivos: `/`, `/root`, `/root/projects`, `/tmp`, los virtuales y **las carpetas de proyecto directamente bajo `/root/projects`** (se gestionan en Proyectos, que además cierra sus sesiones). Su contenido sí es editable. `resolveForShare` solo admite carpetas y archivos regulares ya resueltos (no sockets/FIFO/dispositivos).
+
+### 15.2 Compartir, ZIP y SAF
+
+- **Archivos sueltos:** `ShareIntents` construye `ACTION_SEND` (uno) o `ACTION_SEND_MULTIPLE` (varios) con URIs de `FileProvider` (`authority = ${applicationId}.files`, declarado solo en `src/nightly/AndroidManifest.xml`), `ClipData` con todos los URIs y `FLAG_GRANT_READ_URI_PERMISSION`. El permiso es temporal y de solo lectura; no se copia nada. MIME por extensión con tabla pura (`FileMimeTypes`) + `MimeTypeMap` como respaldo; varios tipos distintos → `*/*`. «Abrir con» usa `ACTION_VIEW` con el mismo esquema.
+- **Carpetas (y selecciones mixtas):** el selector de Android no transporta directorios, así que `FolderZipper` empaqueta la selección en `cacheDir/share/<nombre>.zip` (`ShareCache.sanitizeZipBase`/`suggestZipName`). Recorre sin seguir symlinks, omite enlaces y archivos especiales, sanea componentes para evitar `..`/rutas absolutas, informa progreso (`ZipProgress` en bytes/archivos) y borra el parcial si falla o se cancela (`ZipCancelledException`). `ShareCache` poda por edad (24 h) y tamaño total (200 MB) y no pisa ZIPs existentes (`-2`, `-3`…). El ZIP se comparte con `application/zip`.
+- **Guardar en el teléfono (SAF):** un archivo → `ACTION_CREATE_DOCUMENT` y `SafExporter.copyFile`; una carpeta → `ACTION_OPEN_DOCUMENT_TREE` y `SafExporter.copyFolder` creando la carpeta y copiando el árbol con `DocumentsContract` (sin seguir symlinks ni copiar especiales; nombres saneados); varios elementos → ZIP + `ACTION_CREATE_DOCUMENT`. No requiere permisos de almacenamiento y funciona desde API 26. Si el usuario cancela el picker se limpia `activeExport`; si acepta, la copia corre en IO con diálogo de progreso no cancelable.
+- **FileProvider:** `file_paths.xml` (solo nightly) cubre `linux/rootfs/`, `linux/tmp/`, `projects/` (externo e interno) y `cache/share/`. La estable no declara provider ni tiene chip Archivos.
+
+### 15.3 UI y estado
+
+`FilesPane` (pestaña Archivos) replica el patrón de Kai Build con la rampa ink: tarjeta de migas con subir/actualizar/`+` (nueva carpeta, nuevo archivo), tarjetas redondeadas por entrada con glifo de carpeta (ámbar) o página (gris; rojo si el enlace está roto), metadatos monoespaciados (tamaño, «Carpeta · enlace», «Enlace roto»), menú `⋯` por fila (Abrir con, Compartir, Guardar en el teléfono, Renombrar, Eliminar) y selección múltiple con pulsación larga (barra con Compartir/Guardar/Eliminar). Los diálogos de crear/renombrar/eliminar y el progreso viven en `FilesUi` (sobreviven a rotación); los errores y avisos usan el snackbar global (`notice`). Al salir del terminal o desinstalar se cancelan los trabajos de archivo y se limpian requests pendientes; el `cacheDir/share` se poda al arrancar y antes de crear un ZIP.
+
+### 15.4 Pruebas y límites
+
+- Tests JVM puros: `GuestPathTest` (normalización, nombres, rutas virtuales/protegidas), `GuestFileSystemTest` (montajes, `..`, symlinks absolutos/relativos/rotos/bucles, `resolveForShare`, borrado de enlaces, permisos de proyecto, rename case-only), `FolderZipperTest` (árbol, symlinks omitidos, directorios vacíos, nombres inseguros, cancelación, fallo) y `FileSharingTest` (MIME, planes, saneado, unicidad y poda de caché).
+- Límites: Android no comparte carpetas nativamente (ZIP o árbol SAF); el `FileProvider`/SAF/selector requieren prueba en dispositivo; los ZIP grandes tardan y ocupan caché temporal; otras apps no exploran el rootfs salvo que Flatworm les conceda un URI o lo exporten; el navegador no ve el almacenamiento del teléfono ni edita/ejecuta archivos; un `DocumentsProvider` completo queda como ampliación futura.

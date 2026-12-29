@@ -1,5 +1,7 @@
 package dev.flatworm.app.ui
 
+import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,6 +13,22 @@ import dev.flatworm.app.BuildConfig
 import dev.flatworm.app.agents.AgentCatalog
 import dev.flatworm.app.agents.AgentStatus
 import dev.flatworm.app.core.AppContainer
+import dev.flatworm.app.files.ExportRequest
+import dev.flatworm.app.files.FileIntentAction
+import dev.flatworm.app.files.FileIntentRequest
+import dev.flatworm.app.files.FileMimeTypes
+import dev.flatworm.app.files.FolderZipper
+import dev.flatworm.app.files.GuestEntry
+import dev.flatworm.app.files.GuestFsException
+import dev.flatworm.app.files.GuestPath
+import dev.flatworm.app.files.ResolvedShareItem
+import dev.flatworm.app.files.SafExporter
+import dev.flatworm.app.files.ShareCache
+import dev.flatworm.app.files.ShareCandidate
+import dev.flatworm.app.files.ShareFile
+import dev.flatworm.app.files.SharePlan
+import dev.flatworm.app.files.SharePlanner
+import dev.flatworm.app.files.ZipSource
 import dev.flatworm.app.linux.AgentPhase
 import dev.flatworm.app.linux.DeviceAbi
 import dev.flatworm.app.linux.DeviceArch
@@ -31,12 +49,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Single ViewModel driving the 3-state screen machine:
@@ -53,6 +74,8 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     private val manager: TerminalSessionManager = container.terminalManager
     private val env = container.environment
     private val prefs = container.prefs
+    private val fileSystem = container.files
+    private val shareCache = container.shareCache
     private val deviceAbi: DeviceAbi? = DeviceArch.current()
 
     private val _state = MutableStateFlow(FlatwormUiState())
@@ -63,6 +86,8 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
 
     private var installJob: Job? = null
     private var agentInstallJob: Job? = null
+    private var filesLoadJob: Job? = null
+    private var fileJob: Job? = null
 
     init {
         val initialAgents = AgentCatalog.all.associate { spec ->
@@ -166,6 +191,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
             manager.closeAllTabs()
         }
         activeTabByProject.clear()
+        cancelFileTasks()
         _state.update {
             it.copy(
                 screen = Screen.Setup,
@@ -174,6 +200,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                 activeTabId = null,
                 tabs = emptyMap(),
                 environmentInfo = null,
+                files = FilesUi(),
             )
         }
     }
@@ -539,6 +566,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             installJob?.cancel()
             agentInstallJob?.cancel()
+            cancelFileTasks()
             // Shells and the OpenCode server are rooted in the rootfs we are about to delete.
             manager.closeAllTabs()
             activeTabByProject.clear()
@@ -561,6 +589,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                         environmentInfo = null,
                         install = InstallUi(),
                         agentInstall = AgentInstallUi(),
+                        files = FilesUi(),
                         notice = "Entorno desinstalado. Tus proyectos se conservan.",
                     )
                 }
@@ -712,6 +741,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                 activeProject = name,
                 activeTabId = activeTabByProject[name],
                 tabs = manager.tabs.value,
+                files = it.files.copy(open = false, selection = emptySet()),
             )
         }
     }
@@ -753,7 +783,13 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
             val tab = manager.createTab(project, distro, kind)
             activeTabByProject[project] = tab.id
             manager.setActiveTab(project, tab.id)
-            _state.update { it.copy(activeTabId = tab.id, tabs = manager.tabs.value) }
+            _state.update {
+                it.copy(
+                    activeTabId = tab.id,
+                    tabs = manager.tabs.value,
+                    files = it.files.copy(open = false, selection = emptySet()),
+                )
+            }
         } catch (t: Throwable) {
             _state.update {
                 it.copy(notice = "No se pudo abrir la pestaña: ${sanitizeLogText(t.message ?: t.javaClass.simpleName)}")
@@ -765,7 +801,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         val project = (_state.value.screen as? Screen.Terminal)?.project ?: return
         activeTabByProject[project] = tabId
         manager.setActiveTab(project, tabId)
-        _state.update { it.copy(activeTabId = tabId) }
+        _state.update { it.copy(activeTabId = tabId, files = it.files.copy(open = false, selection = emptySet())) }
     }
 
     /** Ask before killing a tab with a live process; exited tabs close immediately. */
@@ -815,6 +851,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     /** System back / top-bar back in the terminal: sessions keep running in the background. */
     fun leaveTerminal() {
         if (_state.value.screen !is Screen.Terminal) return
+        cancelFileTasks()
         manager.setVisibleProject(null)
         _state.update {
             it.copy(
@@ -822,6 +859,17 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                 activeProject = null,
                 activeTabId = null,
                 tabs = manager.tabs.value,
+                files = it.files.copy(
+                    open = false,
+                    selection = emptySet(),
+                    createDialog = null,
+                    renameTarget = null,
+                    deleteTargets = emptyList(),
+                    busy = null,
+                    intentRequest = null,
+                    exportRequest = null,
+                    activeExport = null,
+                ),
             )
         }
         onProjectsShown()
@@ -844,6 +892,503 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     fun sendLine(tabId: String, line: String) {
         manager.sendLine(tabId, line)
     }
+
+    // ------------------------------------------------------------------
+    // Files (nightly only): browse guest tree, share, ZIP, SAF export
+    // ------------------------------------------------------------------
+
+    private fun cancelFileTasks() {
+        fileJob?.cancel()
+        fileJob = null
+        filesLoadJob?.cancel()
+        filesLoadJob = null
+    }
+
+    fun toggleFilesPane() {
+        if (!BuildConfig.NIGHTLY) return
+        val files = _state.value.files
+        if (files.open) {
+            closeFilesPane()
+        } else {
+            _state.update { it.copy(files = it.files.copy(open = true)) }
+            loadFiles(files.path)
+        }
+    }
+
+    fun closeFilesPane() {
+        _state.update {
+            it.copy(
+                files = it.files.copy(
+                    open = false,
+                    selection = emptySet(),
+                    createDialog = null,
+                    renameTarget = null,
+                    deleteTargets = emptyList(),
+                ),
+            )
+        }
+    }
+
+    private fun loadFiles(path: String) {
+        val normalized = GuestPath.normalize(path) ?: return
+        filesLoadJob?.cancel()
+        _state.update {
+            it.copy(files = it.files.copy(path = normalized, loading = true, error = null, selection = emptySet()))
+        }
+        filesLoadJob = viewModelScope.launch {
+            val result = try {
+                Result.success(withContext(Dispatchers.IO) { fileSystem.list(normalized) })
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            _state.update { st ->
+                if (st.files.path != normalized) return@update st
+                result.fold(
+                    onSuccess = { entries ->
+                        val paths = entries.mapTo(HashSet()) { it.guestPath }
+                        st.copy(
+                            files = st.files.copy(
+                                entries = entries,
+                                loading = false,
+                                error = null,
+                                selection = st.files.selection.filterTo(HashSet()) { it in paths },
+                            ),
+                        )
+                    },
+                    onFailure = { t ->
+                        st.copy(
+                            files = st.files.copy(
+                                entries = emptyList(),
+                                loading = false,
+                                error = t.message ?: "No se pudo leer la carpeta.",
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun filesRefresh() {
+        loadFiles(_state.value.files.path)
+    }
+
+    fun filesNavigate(path: String) {
+        if (!_state.value.files.open) return
+        loadFiles(path)
+    }
+
+    fun filesUp() {
+        val parent = GuestPath.parent(_state.value.files.path) ?: return
+        loadFiles(parent)
+    }
+
+    /** System back inside Archivos: selection -> up one folder -> back to the terminal. */
+    fun filesHandleBack() {
+        val files = _state.value.files
+        if (!files.open) return
+        // Open dialogs consume back through their AlertDialog first; ignore
+        // here too so navigation never happens underneath a modal.
+        if (files.createDialog != null || files.renameTarget != null || files.deleteTargets.isNotEmpty()) return
+        when {
+            files.selection.isNotEmpty() -> _state.update { it.copy(files = it.files.copy(selection = emptySet())) }
+            files.busy != null -> Unit
+            files.path == GuestPath.ROOT -> closeFilesPane()
+            else -> {
+                val parent = GuestPath.parent(files.path)
+                if (parent != null) loadFiles(parent) else closeFilesPane()
+            }
+        }
+    }
+
+    fun filesToggleSelection(entry: GuestEntry) {
+        _state.update { st ->
+            val current = st.files.selection
+            val next = if (entry.guestPath in current) current - entry.guestPath else current + entry.guestPath
+            st.copy(files = st.files.copy(selection = next))
+        }
+    }
+
+    fun filesClearSelection() {
+        _state.update { it.copy(files = it.files.copy(selection = emptySet())) }
+    }
+
+    fun filesRequestCreate(kind: FileCreateKind) {
+        if (!_state.value.files.open) return
+        _state.update { it.copy(files = it.files.copy(createDialog = kind)) }
+    }
+
+    fun filesDismissCreate() {
+        _state.update { it.copy(files = it.files.copy(createDialog = null)) }
+    }
+
+    fun filesCreate(rawName: String) {
+        val kind = _state.value.files.createDialog ?: return
+        val parent = _state.value.files.path
+        _state.update { it.copy(files = it.files.copy(createDialog = null)) }
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    when (kind) {
+                        FileCreateKind.FOLDER -> fileSystem.createDirectory(parent, rawName)
+                        FileCreateKind.FILE -> fileSystem.createFile(parent, rawName)
+                    }
+                }
+            }
+            result.onSuccess {
+                _state.update {
+                    it.copy(notice = if (kind == FileCreateKind.FOLDER) "Carpeta creada." else "Archivo creado.")
+                }
+                if (_state.value.files.path == parent) loadFiles(parent)
+            }.onFailure { t ->
+                _state.update { it.copy(notice = t.message ?: "No se pudo crear.") }
+            }
+        }
+    }
+
+    fun filesRequestRename(entry: GuestEntry) {
+        _state.update { it.copy(files = it.files.copy(renameTarget = entry, selection = emptySet())) }
+    }
+
+    fun filesDismissRename() {
+        _state.update { it.copy(files = it.files.copy(renameTarget = null)) }
+    }
+
+    fun filesRename(rawNewName: String) {
+        val target = _state.value.files.renameTarget ?: return
+        val parent = _state.value.files.path
+        _state.update { it.copy(files = it.files.copy(renameTarget = null)) }
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { fileSystem.rename(target.guestPath, rawNewName) }
+            }
+            result.onSuccess { newPath ->
+                _state.update { it.copy(notice = "Renombrado a «${GuestPath.nameOf(newPath)}».") }
+                if (_state.value.files.path == parent) loadFiles(parent)
+            }.onFailure { t ->
+                _state.update { it.copy(notice = t.message ?: "No se pudo renombrar.") }
+            }
+        }
+    }
+
+    fun filesRequestDelete(entries: List<GuestEntry>) {
+        if (entries.isEmpty()) return
+        _state.update { it.copy(files = it.files.copy(deleteTargets = entries, selection = emptySet())) }
+    }
+
+    fun filesDismissDelete() {
+        _state.update { it.copy(files = it.files.copy(deleteTargets = emptyList())) }
+    }
+
+    fun filesConfirmDelete() {
+        val targets = _state.value.files.deleteTargets
+        val parent = _state.value.files.path
+        _state.update { it.copy(files = it.files.copy(deleteTargets = emptyList())) }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            val failure = withContext(Dispatchers.IO) {
+                var firstFailure: String? = null
+                for (entry in targets) {
+                    runCatching { fileSystem.delete(entry.guestPath) }.onFailure { t ->
+                        if (firstFailure == null) {
+                            firstFailure = t.message ?: "No se pudo eliminar «${entry.name}»."
+                        }
+                    }
+                }
+                firstFailure
+            }
+            _state.update {
+                it.copy(
+                    notice = failure
+                        ?: if (targets.size == 1) "«${targets.first().name}» eliminado." else "${targets.size} elementos eliminados.",
+                )
+            }
+            if (_state.value.files.path == parent) loadFiles(parent)
+        }
+    }
+
+    /** Tap on a regular file: open it with another app through ACTION_VIEW. */
+    fun filesOpenWith(entry: GuestEntry) {
+        if (!BuildConfig.NIGHTLY) return
+        if (entry.isDirectory) {
+            _state.update { it.copy(notice = "Las carpetas se comparten como ZIP; no se pueden abrir con otra app.") }
+            return
+        }
+        if (entry.isBroken) {
+            _state.update { it.copy(notice = "El enlace «${entry.name}» está roto.") }
+            return
+        }
+        if (!entry.isFile) {
+            _state.update { it.copy(notice = "«${entry.name}» no es un archivo normal.") }
+            return
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { fileSystem.resolveForShare(entry.guestPath) }
+            }
+            result.onSuccess { item ->
+                if (item.isDirectory) {
+                    _state.update { it.copy(notice = "Las carpetas no se pueden abrir con otra app.") }
+                    return@onSuccess
+                }
+                _state.update {
+                    it.copy(
+                        files = it.files.copy(
+                            intentRequest = FileIntentRequest(
+                                action = FileIntentAction.VIEW,
+                                files = listOf(ShareFile(item.hostFile.absolutePath, item.name)),
+                                mimeType = mimeForName(item.name),
+                                chooserTitle = "Abrir con",
+                            ),
+                        ),
+                    )
+                }
+            }.onFailure { t ->
+                _state.update { it.copy(notice = t.message ?: "No se pudo abrir «${entry.name}».") }
+            }
+        }
+    }
+
+    fun consumeFileIntent() {
+        _state.update { it.copy(files = it.files.copy(intentRequest = null)) }
+    }
+
+    /**
+     * Shares files as-is, or zips the whole selection when it contains folders
+     * (Android's share sheet cannot send directories).
+     */
+    fun filesShare(entries: List<GuestEntry>) {
+        if (!BuildConfig.NIGHTLY || entries.isEmpty()) return
+        if (fileJob?.isActive == true || _state.value.files.busy != null) return
+        val usable = entries.filterNot { it.isBroken }
+        if (usable.isEmpty()) {
+            _state.update { it.copy(notice = "No hay archivos que compartir.") }
+            return
+        }
+        startFileTask {
+            val items = withContext(Dispatchers.IO) { usable.map { fileSystem.resolveForShare(it.guestPath) } }
+            when (val plan = SharePlanner.plan(items.map { ShareCandidate(it.name, it.isDirectory) })) {
+                null -> throw GuestFsException("No hay archivos que compartir.")
+                is SharePlan.SendFiles -> {
+                    _state.update { st ->
+                        st.copy(
+                            files = st.files.copy(
+                                busy = null,
+                                intentRequest = FileIntentRequest(
+                                    action = FileIntentAction.SEND,
+                                    files = items.map { ShareFile(it.hostFile.absolutePath, it.name) },
+                                    mimeType = commonMimeForNames(items.map { it.name }),
+                                    chooserTitle = "Compartir con",
+                                ),
+                            ),
+                        )
+                    }
+                }
+
+                is SharePlan.Zip -> {
+                    val zip = createZip(items, plan.zipName)
+                    _state.update { st ->
+                        st.copy(
+                            files = st.files.copy(
+                                busy = null,
+                                intentRequest = FileIntentRequest(
+                                    action = FileIntentAction.SEND,
+                                    files = listOf(ShareFile(zip.absolutePath, zip.name)),
+                                    mimeType = "application/zip",
+                                    chooserTitle = "Compartir con",
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * "Guardar en el teléfono": single file -> SAF document, single folder ->
+     * SAF tree copy, several items -> ZIP document.
+     */
+    fun filesSaveToPhone(entries: List<GuestEntry>) {
+        if (!BuildConfig.NIGHTLY || entries.isEmpty()) return
+        if (fileJob?.isActive == true || _state.value.files.busy != null) return
+        val current = _state.value.files
+        if (current.exportRequest != null || current.activeExport != null) return
+        val usable = entries.filterNot { it.isBroken }
+        if (usable.isEmpty()) {
+            _state.update { it.copy(notice = "No hay archivos que guardar.") }
+            return
+        }
+        startFileTask {
+            val items = withContext(Dispatchers.IO) { usable.map { fileSystem.resolveForShare(it.guestPath) } }
+            val request = when {
+                items.size == 1 && items[0].isDirectory -> ExportRequest.SaveFolder(
+                    hostPath = items[0].hostFile.absolutePath,
+                    folderName = ShareCache.sanitizeFileName(items[0].name),
+                )
+
+                items.size == 1 -> ExportRequest.SaveFile(
+                    hostPath = items[0].hostFile.absolutePath,
+                    suggestedName = ShareCache.sanitizeFileName(items[0].name),
+                    mimeType = mimeForName(items[0].name),
+                )
+
+                else -> {
+                    val zip = createZip(items, ShareCache.suggestZipName(items.map { it.name }))
+                    ExportRequest.SaveZip(zipPath = zip.absolutePath, suggestedName = zip.name)
+                }
+            }
+            _state.update { st -> st.copy(files = st.files.copy(busy = null, exportRequest = request)) }
+        }
+    }
+
+    fun onFileExportLaunched() {
+        _state.update { st ->
+            val request = st.files.exportRequest ?: return@update st
+            st.copy(files = st.files.copy(exportRequest = null, activeExport = request))
+        }
+    }
+
+    fun cancelFileExport() {
+        _state.update {
+            it.copy(files = it.files.copy(exportRequest = null, activeExport = null, busy = null))
+        }
+    }
+
+    /** Result of ACTION_CREATE_DOCUMENT / ACTION_OPEN_DOCUMENT_TREE: copies the pending export. */
+    fun completeFileExport(uri: Uri) {
+        if (!BuildConfig.NIGHTLY) return
+        val request = _state.value.files.activeExport ?: return
+        if (fileJob?.isActive == true) return
+        _state.update {
+            it.copy(
+                files = it.files.copy(
+                    activeExport = null,
+                    busy = FileBusy(title = "Guardando en el teléfono…", detail = request.suggestedName, cancellable = false),
+                ),
+            )
+        }
+        fileJob = viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val resolver = container.appContext.contentResolver
+                    when (request) {
+                        is ExportRequest.SaveFile -> SafExporter.copyFile(resolver, File(request.hostPath), uri)
+                        is ExportRequest.SaveZip -> {
+                            SafExporter.copyFile(resolver, File(request.zipPath), uri)
+                            runCatching { File(request.zipPath).delete() }
+                        }
+                        is ExportRequest.SaveFolder -> SafExporter.copyFolder(resolver, File(request.hostPath), uri, request.folderName)
+                    }
+                }
+            }
+            result.onSuccess {
+                _state.update {
+                    it.copy(
+                        files = it.files.copy(busy = null),
+                        notice = if (request is ExportRequest.SaveFolder) "Carpeta guardada en el teléfono." else "Archivo guardado en el teléfono.",
+                    )
+                }
+            }.onFailure { t ->
+                _state.update {
+                    it.copy(
+                        files = it.files.copy(busy = null),
+                        notice = t.message?.takeIf { message -> message.isNotBlank() } ?: "No se pudo guardar en el teléfono.",
+                    )
+                }
+            }
+            fileJob = null
+        }
+    }
+
+    fun filesCancelBusy() {
+        val busy = _state.value.files.busy ?: return
+        if (!busy.cancellable) return
+        fileJob?.cancel()
+        fileJob = null
+        _state.update {
+            it.copy(files = it.files.copy(busy = null), notice = "Preparación del ZIP cancelada.")
+        }
+    }
+
+    private fun startFileTask(task: suspend () -> Unit) {
+        fileJob?.cancel()
+        fileJob = viewModelScope.launch {
+            try {
+                task()
+            } catch (c: CancellationException) {
+                _state.update { it.copy(files = it.files.copy(busy = null)) }
+                throw c
+            } catch (t: Throwable) {
+                _state.update { st ->
+                    st.copy(
+                        files = st.files.copy(busy = null),
+                        notice = if (st.files.open) (t.message ?: "No se pudo completar la operación.") else st.notice,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun createZip(items: List<ResolvedShareItem>, zipName: String): File {
+        _state.update {
+            it.copy(files = it.files.copy(busy = FileBusy(title = "Preparando ZIP…", detail = zipName, cancellable = true)))
+        }
+        val coroutine = currentCoroutineContext()
+        var lastUpdate = 0L
+        return withContext(Dispatchers.IO) {
+            shareCache.prepare()
+            val target = shareCache.newZipFile(zipName)
+            try {
+                FolderZipper.zip(
+                    sources = items.map { ZipSource(it.hostFile, it.name) },
+                    target = target,
+                    onProgress = { progress ->
+                        val now = System.currentTimeMillis()
+                        val finished = progress.doneFiles == 0 || progress.doneFiles == progress.totalFiles
+                        if (finished || now - lastUpdate >= PROGRESS_THROTTLE_MS) {
+                            lastUpdate = now
+                            val fraction = when {
+                                progress.totalBytes > 0L ->
+                                    (progress.doneBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                progress.totalFiles > 0 ->
+                                    (progress.doneFiles.toFloat() / progress.totalFiles.toFloat()).coerceIn(0f, 1f)
+                                else -> 0f
+                            }
+                            _state.update { st ->
+                                val busy = st.files.busy ?: return@update st
+                                st.copy(
+                                    files = st.files.copy(
+                                        busy = busy.copy(
+                                            detail = if (progress.totalFiles > 0) {
+                                                "${progress.doneFiles} de ${progress.totalFiles} archivos"
+                                            } else {
+                                                zipName
+                                            },
+                                            progress = fraction,
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                    isCancelled = { !coroutine.isActive },
+                )
+            } catch (t: Throwable) {
+                runCatching { target.delete() }
+                throw t
+            }
+            target
+        }
+    }
+
+    private fun mimeForName(name: String): String =
+        FileMimeTypes.forName(name) { ext -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) }
+
+    private fun commonMimeForNames(names: List<String>): String =
+        FileMimeTypes.commonForNames(names) { ext -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) }
 
     // ------------------------------------------------------------------
     // Boot service + battery guidance
@@ -934,6 +1479,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
 
     companion object {
         private const val MAX_LOG_LINES = 250
+        private const val PROGRESS_THROTTLE_MS = 120L
 
         fun factory(container: AppContainer): ViewModelProvider.Factory = viewModelFactory {
             initializer { FlatwormViewModel(container) }

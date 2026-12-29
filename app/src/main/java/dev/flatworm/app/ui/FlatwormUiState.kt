@@ -1,6 +1,10 @@
 package dev.flatworm.app.ui
 
 import dev.flatworm.app.agents.AgentStatus
+import dev.flatworm.app.files.ExportRequest
+import dev.flatworm.app.files.FileIntentRequest
+import dev.flatworm.app.files.GuestEntry
+import dev.flatworm.app.files.GuestPath
 import dev.flatworm.app.linux.Distro
 import dev.flatworm.app.linux.EnvironmentInfo
 import dev.flatworm.app.linux.InstallStep
@@ -41,6 +45,41 @@ data class AgentInstallUi(
     val step: String? = null,
 )
 
+enum class FileCreateKind { FOLDER, FILE }
+
+/** Modal progress for ZIP creation / SAF export. */
+data class FileBusy(
+    val title: String,
+    val detail: String? = null,
+    /** 0..1 when known; null renders an indeterminate bar. */
+    val progress: Float? = null,
+    val cancellable: Boolean = true,
+)
+
+/**
+ * Nightly-only "Archivos" pane inside [Screen.Terminal]. Transient requests
+ * ([intentRequest], [exportRequest]) are consumed by the root composable which
+ * owns the system chooser / SAF launchers.
+ */
+data class FilesUi(
+    val open: Boolean = false,
+    val path: String = GuestPath.HOME,
+    val entries: List<GuestEntry> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+    /** Guest paths selected in the current folder. */
+    val selection: Set<String> = emptySet(),
+    val createDialog: FileCreateKind? = null,
+    val renameTarget: GuestEntry? = null,
+    val deleteTargets: List<GuestEntry> = emptyList(),
+    val busy: FileBusy? = null,
+    val intentRequest: FileIntentRequest? = null,
+    /** Ready to be picked up by the SAF launcher. */
+    val exportRequest: ExportRequest? = null,
+    /** SAF picker already launched; waiting for its result. */
+    val activeExport: ExportRequest? = null,
+)
+
 data class FlatwormUiState(
     val screen: Screen = Screen.Loading,
     val environment: EnvironmentUi = EnvironmentUi(),
@@ -74,6 +113,8 @@ data class FlatwormUiState(
     val closeTabTarget: String? = null,
     val uninstallConfirm: Boolean = false,
     val notice: String? = null,
+    /** Nightly only: browser/share state for the Archivos tab. */
+    val files: FilesUi = FilesUi(),
 ) {
     val activeProjectTabs: List<TerminalTabInfo>
         get() = activeProject?.let { tabs[it] }.orEmpty()

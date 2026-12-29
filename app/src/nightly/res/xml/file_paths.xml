@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rutas que el FileProvider de nightly puede exponer con grants temporales. -->
+<paths>
+    <!-- Rootfs privado: /root, /etc, /usr, etc. -->
+    <files-path
+        name="rootfs"
+        path="linux/rootfs/" />
+    <!-- /tmp del guest (bind mount a filesDir/linux/tmp) -->
+    <files-path
+        name="linux_tmp"
+        path="linux/tmp/" />
+    <!-- Proyectos: getExternalFilesDir()/projects, con fallback a filesDir/projects -->
+    <external-files-path
+        name="projects"
+        path="projects/" />
+    <files-path
+        name="projects_fallback"
+        path="projects/" />
+    <!-- ZIPs temporales de carpetas compartidas -->
+    <cache-path
+        name="share"
+        path="share/" />
+</paths>

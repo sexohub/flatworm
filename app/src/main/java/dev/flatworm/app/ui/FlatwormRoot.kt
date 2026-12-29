@@ -1,6 +1,7 @@
 package dev.flatworm.app.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,6 +40,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.flatworm.app.files.ShareIntents
 import dev.flatworm.app.ui.components.LogoGlyph
 import dev.flatworm.app.ui.projects.ProjectsScreen
 import dev.flatworm.app.ui.setup.SetupScreen
@@ -82,6 +84,45 @@ fun FlatwormRoot(vm: FlatwormViewModel) {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Nightly Archivos: SAF result for "Guardar en el teléfono" (file/zip/tree).
+    val fileExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            vm.completeFileExport(uri)
+        } else {
+            vm.cancelFileExport()
+        }
+    }
+
+    // Share / open-with requests computed by the ViewModel, launched here where
+    // an Activity context is available. Requests are consumed before launching.
+    LaunchedEffect(state.files.intentRequest) {
+        val request = state.files.intentRequest ?: return@LaunchedEffect
+        vm.consumeFileIntent()
+        runCatching { ShareIntents.launch(context, request) }
+            .onFailure { vm.postNotice("No hay aplicaciones disponibles para esta acción.") }
+    }
+
+    // SAF picker for "Guardar en el teléfono". The ViewModel moves the request
+    // to activeExport so a recreation does not relaunch the picker in a loop.
+    LaunchedEffect(state.files.exportRequest) {
+        val request = state.files.exportRequest ?: return@LaunchedEffect
+        val intent = runCatching { ShareIntents.buildExportIntent(request) }.getOrNull()
+        if (intent == null) {
+            vm.cancelFileExport()
+            vm.postNotice("No se pudo preparar la exportación.")
+            return@LaunchedEffect
+        }
+        vm.onFileExportLaunched()
+        runCatching { fileExportLauncher.launch(intent) }
+            .onFailure {
+                vm.cancelFileExport()
+                vm.postNotice("No hay una aplicación para elegir el destino.")
+            }
     }
 
     LaunchedEffect(state.notice) {

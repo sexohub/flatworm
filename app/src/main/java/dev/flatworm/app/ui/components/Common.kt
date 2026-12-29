@@ -365,6 +365,7 @@ fun FwTextInputDialog(
     validate: (String) -> String?,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
+    hint: String? = "Se cerrarán las sesiones abiertas de este proyecto",
 ) {
     var value by rememberSaveable(initialValue) { mutableStateOf(initialValue) }
     var touched by rememberSaveable(initialValue) { mutableStateOf(false) }
@@ -421,9 +422,9 @@ fun FwTextInputDialog(
                 )
                 if (shownError != null) {
                     Text(text = shownError, color = Danger, fontSize = 12.sp)
-                } else if (initialValue.isNotEmpty()) {
+                } else if (initialValue.isNotEmpty() && hint != null) {
                     Text(
-                        text = "Se cerrarán las sesiones abiertas de este proyecto",
+                        text = hint,
                         color = Muted,
                         fontSize = 12.sp,
                     )

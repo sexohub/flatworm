@@ -1,7 +1,10 @@
 package dev.flatworm.app.core
 
 import android.content.Context
+import dev.flatworm.app.BuildConfig
 import dev.flatworm.app.agents.AgentManager
+import dev.flatworm.app.files.GuestFileSystem
+import dev.flatworm.app.files.ShareCache
 import dev.flatworm.app.linux.EnvironmentManager
 import dev.flatworm.app.linux.ProotLauncher
 import dev.flatworm.app.linux.RootfsDownloader
@@ -17,6 +20,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Manual dependency graph, application-scoped so terminal sessions survive
@@ -32,6 +37,9 @@ class AppContainer(context: Context) {
     val agentManager = AgentManager(paths, launcher)
     val environment = EnvironmentManager(paths, rootfsInstaller, launcher, agentManager)
     val projectStore = ProjectStore(paths)
+    /** Nightly "Archivos": direct guest filesystem access + ZIP share cache. */
+    val files = GuestFileSystem(paths.rootfsDir, paths.projectsDir, paths.tmpDir)
+    val shareCache = ShareCache(File(appContext.cacheDir, "share"))
     val terminalManager = TerminalSessionManager(appContext, paths, launcher)
     val serviceStatus = ServiceStatusRepository(appContext)
     val openCodeDaemon = OpenCodeDaemonManager(appContext, prefs, paths, launcher, environment)
@@ -40,6 +48,13 @@ class AppContainer(context: Context) {
 
     init {
         paths.ensureLayout()
+        // Old share ZIPs don't survive forever: prune cacheDir/share off the
+        // main thread (nightly Archivos only; stable never writes there).
+        if (BuildConfig.NIGHTLY) {
+            appScope.launch {
+                withContext(Dispatchers.IO) { runCatching { shareCache.prune() } }
+            }
+        }
         // Backstop: projects nobody reopened for an hour have their shells
         // closed (each one is a proot + PTY + shell living in memory).
         appScope.launch {
