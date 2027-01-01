@@ -130,8 +130,10 @@ class GuestFileSystem(
     fun rename(guestPath: String, rawNewName: String): String {
         val normalized = GuestPath.normalize(guestPath) ?: throw GuestFsException("Ruta no válida.")
         val newName = validatedName(rawNewName)
-        ensureModifiable(normalized)
         val resolved = resolve(normalized, followLast = false)
+        // Check protection against the *resolved* guest path so a symlink
+        // alias (e.g. /root/projects-alias/p1) cannot bypass it.
+        ensureModifiable(resolved.guestPath)
         val source = resolved.hostFile
         if (!Files.exists(source.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             throw GuestFsException("El elemento ya no existe.")
@@ -171,8 +173,11 @@ class GuestFileSystem(
     /** Deletes a file, folder tree or the symlink itself; never follows links out. */
     fun delete(guestPath: String) {
         val normalized = GuestPath.normalize(guestPath) ?: throw GuestFsException("Ruta no válida.")
-        ensureModifiable(normalized)
-        val target = resolve(normalized, followLast = false).hostFile.toPath()
+        val resolved = resolve(normalized, followLast = false)
+        // Use the resolved guest path: following parent symlinks must not let
+        // /root/alias-to-projects/<project> evade the project protection.
+        ensureModifiable(resolved.guestPath)
+        val target = resolved.hostFile.toPath()
         if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw GuestFsException("«${GuestPath.nameOf(normalized)}» ya no existe.")
         }

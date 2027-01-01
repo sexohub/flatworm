@@ -783,6 +783,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
             val tab = manager.createTab(project, distro, kind)
             activeTabByProject[project] = tab.id
             manager.setActiveTab(project, tab.id)
+            if (_state.value.files.open) closeFilesPane()
             _state.update {
                 it.copy(
                     activeTabId = tab.id,
@@ -801,6 +802,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         val project = (_state.value.screen as? Screen.Terminal)?.project ?: return
         activeTabByProject[project] = tabId
         manager.setActiveTab(project, tabId)
+        if (_state.value.files.open) closeFilesPane()
         _state.update { it.copy(activeTabId = tabId, files = it.files.copy(open = false, selection = emptySet())) }
     }
 
@@ -916,6 +918,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun closeFilesPane() {
+        cancelFileTasks()
         _state.update {
             it.copy(
                 files = it.files.copy(
@@ -924,6 +927,10 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                     createDialog = null,
                     renameTarget = null,
                     deleteTargets = emptyList(),
+                    busy = null,
+                    intentRequest = null,
+                    exportRequest = null,
+                    activeExport = null,
                 ),
             )
         }
@@ -932,8 +939,20 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     private fun loadFiles(path: String) {
         val normalized = GuestPath.normalize(path) ?: return
         filesLoadJob?.cancel()
-        _state.update {
-            it.copy(files = it.files.copy(path = normalized, loading = true, error = null, selection = emptySet()))
+        _state.update { st ->
+            // Keep the current rows only when refreshing the same folder; when
+            // navigating, stale entries from the previous folder must not be
+            // shown (or tappable) under the new breadcrumb.
+            val entries = if (st.files.path == normalized) st.files.entries else emptyList()
+            st.copy(
+                files = st.files.copy(
+                    path = normalized,
+                    entries = entries,
+                    loading = true,
+                    error = null,
+                    selection = emptySet(),
+                ),
+            )
         }
         filesLoadJob = viewModelScope.launch {
             val result = try {
@@ -1075,6 +1094,21 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
 
     fun filesRequestDelete(entries: List<GuestEntry>) {
         if (entries.isEmpty()) return
+        val blocked = entries.filter { GuestPath.isProtectedFromModify(it.guestPath) }
+        if (blocked.isNotEmpty()) {
+            val message = if (blocked.size == 1) {
+                val only = blocked.first()
+                if (GuestPath.parent(only.guestPath) == GuestPath.PROJECTS) {
+                    "«${only.name}» es un proyecto: se renombra o elimina desde la pantalla de Proyectos."
+                } else {
+                    "«${only.name}» es una carpeta del sistema y no se puede eliminar desde Archivos."
+                }
+            } else {
+                "La selección incluye carpetas protegidas y no se puede eliminar desde Archivos."
+            }
+            _state.update { it.copy(notice = message) }
+            return
+        }
         _state.update { it.copy(files = it.files.copy(deleteTargets = entries, selection = emptySet())) }
     }
 
@@ -1129,6 +1163,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                 withContext(Dispatchers.IO) { fileSystem.resolveForShare(entry.guestPath) }
             }
             result.onSuccess { item ->
+                if (!_state.value.files.open) return@onSuccess
                 if (item.isDirectory) {
                     _state.update { it.copy(notice = "Las carpetas no se pueden abrir con otra app.") }
                     return@onSuccess
@@ -1169,6 +1204,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         }
         startFileTask {
             val items = withContext(Dispatchers.IO) { usable.map { fileSystem.resolveForShare(it.guestPath) } }
+            if (!_state.value.files.open) return@startFileTask
             when (val plan = SharePlanner.plan(items.map { ShareCandidate(it.name, it.isDirectory) })) {
                 null -> throw GuestFsException("No hay archivos que compartir.")
                 is SharePlan.SendFiles -> {
@@ -1189,6 +1225,10 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
 
                 is SharePlan.Zip -> {
                     val zip = createZip(items, plan.zipName)
+                    if (!_state.value.files.open) {
+                        runCatching { zip.delete() }
+                        return@startFileTask
+                    }
                     _state.update { st ->
                         st.copy(
                             files = st.files.copy(
@@ -1223,6 +1263,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         }
         startFileTask {
             val items = withContext(Dispatchers.IO) { usable.map { fileSystem.resolveForShare(it.guestPath) } }
+            if (!_state.value.files.open) return@startFileTask
             val request = when {
                 items.size == 1 && items[0].isDirectory -> ExportRequest.SaveFolder(
                     hostPath = items[0].hostFile.absolutePath,
@@ -1239,6 +1280,10 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                     val zip = createZip(items, ShareCache.suggestZipName(items.map { it.name }))
                     ExportRequest.SaveZip(zipPath = zip.absolutePath, suggestedName = zip.name)
                 }
+            }
+            if (!_state.value.files.open) {
+                if (request is ExportRequest.SaveZip) runCatching { File(request.zipPath).delete() }
+                return@startFileTask
             }
             _state.update { st -> st.copy(files = st.files.copy(busy = null, exportRequest = request)) }
         }

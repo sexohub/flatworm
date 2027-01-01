@@ -244,6 +244,35 @@ class GuestFileSystemTest {
     }
 
     @Test
+    fun protectedProjectFoldersCannotBeModifiedThroughSymlinkAlias() {
+        file(projects, "mi-app/src/main.kt", "x")
+        file(projects, "mi-app/tmp.txt", "x")
+        link(rootfs, "root/projects-alias", "/root/projects")
+
+        // Browsing through an alias works, but protection follows the resolved
+        // guest path so the project folder itself is still off-limits.
+        val entries = fs.list("/root/projects-alias")
+        assertEquals(listOf("mi-app"), entries.map { it.name })
+        expectError("Proyectos") { fs.delete("/root/projects-alias/mi-app") }
+        expectError("Proyectos") { fs.rename("/root/projects-alias/mi-app", "otro") }
+        assertTrue(File(projects, "mi-app/src/main.kt").exists())
+
+        // Contents inside the project can still be managed through the alias.
+        fs.delete("/root/projects-alias/mi-app/tmp.txt")
+        assertFalse(File(projects, "mi-app/tmp.txt").exists())
+
+        // Deleting the alias symlink itself is fine and never touches its target.
+        fs.delete("/root/projects-alias")
+        assertFalse(
+            Files.exists(
+                File(rootfs, "root/projects-alias").toPath(),
+                java.nio.file.LinkOption.NOFOLLOW_LINKS,
+            ),
+        )
+        assertTrue(File(projects, "mi-app/src/main.kt").exists())
+    }
+
+    @Test
     fun createsFilesAndFoldersAndRenames() {
         val dir = fs.createDirectory("/root", "nueva")
         assertEquals("/root/nueva", dir)

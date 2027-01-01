@@ -93,6 +93,13 @@ class FolderZipperTest {
         assertTrue(entries.keys.all { !it.startsWith("/") })
         assertTrue(entries.keys.none { entry -> entry.split('/').any { it == ".." || it == "." } })
         assertTrue(entries.keys.any { it == "archivo/" || it == "archivo" })
+
+        // Leading/trailing spaces are legal Linux file-name characters and
+        // must survive in the archive instead of being trimmed.
+        val spaced = temp.newFile(" spaced name .txt").apply { writeText("s") }
+        val spacedTarget = File(temp.root, "spaced.zip")
+        FolderZipper.zip(listOf(ZipSource(spaced, " spaced name .txt ")), spacedTarget)
+        assertTrue(zipEntries(spacedTarget).containsKey(" spaced name .txt "))
     }
 
     @Test

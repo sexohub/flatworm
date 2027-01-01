@@ -185,7 +185,7 @@ object FolderZipper {
             for (ch in raw) {
                 append(if (ch == '/' || ch == '\\' || ch.code < 0x20 || ch.code == 0x7F) '_' else ch)
             }
-        }.trim()
+        }
         return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "archivo" else cleaned
     }
 

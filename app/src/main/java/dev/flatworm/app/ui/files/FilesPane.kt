@@ -392,7 +392,7 @@ private fun FileCard(
                     onDismissRequest = { menuOpen = false },
                     containerColor = Surface2,
                 ) {
-                    if (!entry.isDirectory && !entry.isBroken) {
+                    if (entry.isFile && !entry.isBroken) {
                         DropdownMenuItem(
                             text = { Text("Abrir con", color = Ink, fontSize = 14.sp) },
                             onClick = {
