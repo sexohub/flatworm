@@ -72,11 +72,15 @@ class GuestPathTest {
         assertTrue(GuestPath.isProtectedFromModify("/root"))
         assertTrue(GuestPath.isProtectedFromModify("/root/projects"))
         assertTrue(GuestPath.isProtectedFromModify("/tmp"))
+        // Top-level rootfs system entries cannot be renamed/deleted from Archivos.
+        assertTrue(GuestPath.isProtectedFromModify("/etc"))
+        assertTrue(GuestPath.isProtectedFromModify("/usr"))
+        assertTrue(GuestPath.isProtectedFromModify("/bin"))
         // Project folders themselves are managed from the Projects screen.
         assertTrue(GuestPath.isProtectedFromModify("/root/projects/mi-app"))
         // Their contents and the rest of the rootfs are fair game.
+        assertFalse(GuestPath.isProtectedFromModify("/etc/hosts"))
         assertFalse(GuestPath.isProtectedFromModify("/root/projects/mi-app/src"))
         assertFalse(GuestPath.isProtectedFromModify("/root/notas.txt"))
-        assertFalse(GuestPath.isProtectedFromModify("/etc/hosts"))
     }
 }

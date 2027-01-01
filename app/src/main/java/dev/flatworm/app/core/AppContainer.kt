@@ -52,7 +52,10 @@ class AppContainer(context: Context) {
         // main thread (nightly Archivos only; stable never writes there).
         if (BuildConfig.NIGHTLY) {
             appScope.launch {
-                withContext(Dispatchers.IO) { runCatching { shareCache.prune() } }
+                withContext(Dispatchers.IO) {
+                    runCatching { shareCache.prune() }
+                    files.pruneTrash()
+                }
             }
         }
         // Backstop: projects nobody reopened for an hour have their shells

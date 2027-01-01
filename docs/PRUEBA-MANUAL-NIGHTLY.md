@@ -207,10 +207,31 @@ Entra en Archivos (empieza en `/root`) y comprueba:
   - cancela el selector → no debe quedar ningún diálogo de progreso colgado.
 - **Crear / renombrar / eliminar:** `+` → Nueva carpeta / Nuevo archivo;
   renombrar con cambio solo de mayúsculas/minúsculas dentro de un proyecto
-  (`File.txt` → `file.txt`) sin duplicar; eliminar pide confirmación y un
-  symlink se borra sin borrar su destino. Intentar renombrar/eliminar una
-  carpeta directamente bajo `/root/projects` debe rechazarse con el aviso de
-  que se gestiona desde Proyectos; dentro de ella sí se puede.
+  (`File.txt` → `file.txt`) sin duplicar; eliminar pide confirmación y mueve a
+  la papelera (no borra). Un symlink se elimina sin borrar su destino. Intentar
+  renombrar/eliminar una carpeta directamente bajo `/root/projects` debe
+  rechazarse con el aviso de que se gestiona desde Proyectos; dentro de ella sí
+  se puede.
+- **Papelera y Deshacer:** elimina un archivo o carpeta → aparece la barra
+  «N elementos movidos a la papelera · Deshacer»; pulsa **Deshacer** y vuelve
+  a su ruta original con contenido y symlinks intactos. Repite y espera ~10 s:
+  la barra desaparece y el elemento sigue en `+ → Papelera`; restaura desde
+  ahí. En la papelera comprueba origen/fecha, «Vaciar» con confirmación, y el
+  caso de colisión: elimina `a.txt`, crea otro `a.txt`, intenta restaurar →
+  error «Ya existe…» y el elemento permanece en la papelera. Verifica que los
+  archivos de un proyecto en papelera se guardan en
+  `externalFilesDir/.trash` (no aparecen en Proyectos) y que tras reiniciar la
+  app la papelera persiste.
+- **Raíces del rootfs protegidas:** en `/` los elementos del sistema (`etc`,
+  `usr`, `bin`, `var`…) no ofrecen Renombrar/Eliminar y una selección para
+  eliminar se rechaza con aviso. Dentro de `/etc` (p. ej. `hosts`) sí se puede
+  renombrar/eliminar y va a la papelera.
+- **Aviso de archivos sensibles:** comparte o guarda `/root/.ssh`, un `.env` o
+  una carpeta que contenga `.env`/`.ssh`/`*.pem` → debe aparecer el diálogo
+  «Archivos sensibles» con la lista; «Cancelar» no lanza selector/SAF y
+  «Compartir/Guardar igualmente» continúa. Un `.env.example` o `README.md` no
+  debe disparar el aviso. Un symlink dentro de una carpeta hacia un archivo
+  sensible fuera no debe incluirse en el escaneo (se omite como en el ZIP).
 - **Ciclo de vida:** rotación durante el diálogo de crear/renombrar o durante
   el ZIP; atrás en Archivos limpia selección → sube carpeta → vuelve al
   terminal (la sesión sigue viva); salir del terminal a Proyectos con un ZIP en

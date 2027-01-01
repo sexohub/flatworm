@@ -23,11 +23,13 @@ import dev.flatworm.app.files.GuestFsException
 import dev.flatworm.app.files.GuestPath
 import dev.flatworm.app.files.ResolvedShareItem
 import dev.flatworm.app.files.SafExporter
+import dev.flatworm.app.files.SensitivePaths
 import dev.flatworm.app.files.ShareCache
 import dev.flatworm.app.files.ShareCandidate
 import dev.flatworm.app.files.ShareFile
 import dev.flatworm.app.files.SharePlan
 import dev.flatworm.app.files.SharePlanner
+import dev.flatworm.app.files.TrashEntry
 import dev.flatworm.app.files.ZipSource
 import dev.flatworm.app.linux.AgentPhase
 import dev.flatworm.app.linux.DeviceAbi
@@ -50,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +61,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 /**
  * Single ViewModel driving the 3-state screen machine:
@@ -88,6 +92,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     private var agentInstallJob: Job? = null
     private var filesLoadJob: Job? = null
     private var fileJob: Job? = null
+    private var undoJob: Job? = null
 
     init {
         val initialAgents = AgentCatalog.all.associate { spec ->
@@ -871,6 +876,10 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                     intentRequest = null,
                     exportRequest = null,
                     activeExport = null,
+                    sensitiveConfirm = null,
+                    undo = null,
+                    showTrash = false,
+                    trash = TrashUi(),
                 ),
             )
         }
@@ -904,6 +913,8 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         fileJob = null
         filesLoadJob?.cancel()
         filesLoadJob = null
+        undoJob?.cancel()
+        undoJob = null
     }
 
     fun toggleFilesPane() {
@@ -931,6 +942,10 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                     intentRequest = null,
                     exportRequest = null,
                     activeExport = null,
+                    sensitiveConfirm = null,
+                    undo = null,
+                    showTrash = false,
+                    trash = TrashUi(),
                 ),
             )
         }
@@ -991,7 +1006,8 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun filesRefresh() {
-        loadFiles(_state.value.files.path)
+        val files = _state.value.files
+        if (files.showTrash) loadTrash() else loadFiles(files.path)
     }
 
     fun filesNavigate(path: String) {
@@ -1010,7 +1026,16 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         if (!files.open) return
         // Open dialogs consume back through their AlertDialog first; ignore
         // here too so navigation never happens underneath a modal.
-        if (files.createDialog != null || files.renameTarget != null || files.deleteTargets.isNotEmpty()) return
+        if (files.createDialog != null || files.renameTarget != null ||
+            files.deleteTargets.isNotEmpty() || files.sensitiveConfirm != null
+        ) {
+            return
+        }
+        if (files.showTrash) {
+            if (files.trash.emptyConfirm) return
+            closeTrash()
+            return
+        }
         when {
             files.selection.isNotEmpty() -> _state.update { it.copy(files = it.files.copy(selection = emptySet())) }
             files.busy != null -> Unit
@@ -1121,25 +1146,186 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
         val parent = _state.value.files.path
         _state.update { it.copy(files = it.files.copy(deleteTargets = emptyList())) }
         if (targets.isEmpty()) return
+        undoJob?.cancel()
+        undoJob = null
+        _state.update { it.copy(files = it.files.copy(undo = null)) }
         viewModelScope.launch {
-            val failure = withContext(Dispatchers.IO) {
+            val batchId = UUID.randomUUID().toString()
+            val outcome = withContext(Dispatchers.IO) {
+                var moved = 0
                 var firstFailure: String? = null
                 for (entry in targets) {
-                    runCatching { fileSystem.delete(entry.guestPath) }.onFailure { t ->
-                        if (firstFailure == null) {
-                            firstFailure = t.message ?: "No se pudo eliminar «${entry.name}»."
+                    runCatching { fileSystem.trash(entry.guestPath, batchId) }
+                        .onSuccess { moved++ }
+                        .onFailure { t ->
+                            if (firstFailure == null) {
+                                firstFailure = t.message ?: "No se pudo mover «${entry.name}» a la papelera."
+                            }
+                        }
+                }
+                moved to firstFailure
+            }
+            val moved = outcome.first
+            val failure = outcome.second
+            val notice = when {
+                failure != null && moved == 0 -> failure
+                failure != null ->
+                    "$moved ${if (moved == 1) "elemento movido" else "elementos movidos"} a la papelera; " +
+                        "${targets.size - moved} fallaron: $failure"
+                targets.size == 1 -> "«${targets.first().name}» movido a la papelera."
+                else -> "$moved elementos movidos a la papelera."
+            }
+            _state.update { st ->
+                st.copy(
+                    notice = notice,
+                    files = st.files.copy(undo = if (moved > 0) FileUndo(batchId, moved) else null),
+                )
+            }
+            if (moved > 0) {
+                undoJob = viewModelScope.launch {
+                    delay(UNDO_TIMEOUT_MS)
+                    _state.update { st ->
+                        if (st.files.undo?.batchId == batchId) {
+                            st.copy(files = st.files.copy(undo = null))
+                        } else {
+                            st
                         }
                     }
                 }
-                firstFailure
             }
-            _state.update {
-                it.copy(
-                    notice = failure
-                        ?: if (targets.size == 1) "«${targets.first().name}» eliminado." else "${targets.size} elementos eliminados.",
+            if (_state.value.files.path == parent && !_state.value.files.showTrash) loadFiles(parent)
+        }
+    }
+
+    fun filesUndoDelete() {
+        val undo = _state.value.files.undo ?: return
+        undoJob?.cancel()
+        undoJob = null
+        _state.update { it.copy(files = it.files.copy(undo = null)) }
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { fileSystem.restoreTrashBatch(undo.batchId) }
+            }
+            result.onSuccess { restored ->
+                val message = when {
+                    restored.failed == 0 && restored.restored == 1 -> "Elemento restaurado."
+                    restored.failed == 0 -> "${restored.restored} elementos restaurados."
+                    restored.restored > 0 -> "Se restauraron ${restored.restored}; falló: ${restored.firstError}"
+                    else -> restored.firstError ?: "No se pudo restaurar."
+                }
+                _state.update { it.copy(notice = message) }
+                val files = _state.value.files
+                if (files.open && !files.showTrash) loadFiles(files.path)
+            }.onFailure { t ->
+                _state.update { it.copy(notice = t.message ?: "No se pudo deshacer.") }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Papelera de Archivos
+    // ------------------------------------------------------------------
+
+    fun openTrash() {
+        if (!_state.value.files.open) return
+        fileJob?.cancel()
+        fileJob = null
+        undoJob?.cancel()
+        undoJob = null
+        _state.update {
+            it.copy(
+                files = it.files.copy(
+                    showTrash = true,
+                    selection = emptySet(),
+                    createDialog = null,
+                    renameTarget = null,
+                    deleteTargets = emptyList(),
+                    sensitiveConfirm = null,
+                    undo = null,
+                    trash = TrashUi(loading = true),
+                ),
+            )
+        }
+        loadTrash()
+    }
+
+    fun closeTrash() {
+        val files = _state.value.files
+        if (!files.showTrash) return
+        _state.update { it.copy(files = it.files.copy(showTrash = false, trash = TrashUi())) }
+        if (_state.value.files.open) loadFiles(files.path)
+    }
+
+    private fun loadTrash() {
+        filesLoadJob?.cancel()
+        _state.update { it.copy(files = it.files.copy(trash = it.files.trash.copy(loading = true, error = null))) }
+        filesLoadJob = viewModelScope.launch {
+            val result = try {
+                Result.success(withContext(Dispatchers.IO) { fileSystem.listTrash() })
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            _state.update { st ->
+                if (!st.files.showTrash) return@update st
+                result.fold(
+                    onSuccess = { entries ->
+                        st.copy(
+                            files = st.files.copy(
+                                trash = st.files.trash.copy(entries = entries, loading = false, error = null),
+                            ),
+                        )
+                    },
+                    onFailure = { t ->
+                        st.copy(
+                            files = st.files.copy(
+                                trash = st.files.trash.copy(
+                                    entries = emptyList(),
+                                    loading = false,
+                                    error = t.message ?: "No se pudo leer la papelera.",
+                                ),
+                            ),
+                        )
+                    },
                 )
             }
-            if (_state.value.files.path == parent) loadFiles(parent)
+        }
+    }
+
+    fun restoreTrashEntry(entry: TrashEntry) {
+        if (!_state.value.files.showTrash) return
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { fileSystem.restoreFromTrash(entry.id) }
+            }
+            result.onSuccess {
+                _state.update { it.copy(notice = "«${entry.name}» restaurado.") }
+                if (_state.value.files.showTrash) loadTrash()
+            }.onFailure { t ->
+                _state.update { it.copy(notice = t.message ?: "No se pudo restaurar «${entry.name}».") }
+            }
+        }
+    }
+
+    fun filesRequestEmptyTrash() {
+        _state.update { it.copy(files = it.files.copy(trash = it.files.trash.copy(emptyConfirm = true))) }
+    }
+
+    fun filesDismissEmptyTrash() {
+        _state.update { it.copy(files = it.files.copy(trash = it.files.trash.copy(emptyConfirm = false))) }
+    }
+
+    fun filesConfirmEmptyTrash() {
+        _state.update { it.copy(files = it.files.copy(trash = it.files.trash.copy(emptyConfirm = false))) }
+        viewModelScope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { fileSystem.emptyTrash() } }
+            result.onSuccess {
+                _state.update { it.copy(notice = "Papelera vaciada.") }
+                if (_state.value.files.showTrash) loadTrash()
+            }.onFailure { t ->
+                _state.update { it.copy(notice = t.message ?: "No se pudo vaciar la papelera.") }
+            }
         }
     }
 
@@ -1163,7 +1349,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
                 withContext(Dispatchers.IO) { fileSystem.resolveForShare(entry.guestPath) }
             }
             result.onSuccess { item ->
-                if (!_state.value.files.open) return@onSuccess
+                if (!_state.value.files.open || _state.value.files.showTrash) return@onSuccess
                 if (item.isDirectory) {
                     _state.update { it.copy(notice = "Las carpetas no se pueden abrir con otra app.") }
                     return@onSuccess
@@ -1195,56 +1381,7 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
      * (Android's share sheet cannot send directories).
      */
     fun filesShare(entries: List<GuestEntry>) {
-        if (!BuildConfig.NIGHTLY || entries.isEmpty()) return
-        if (fileJob?.isActive == true || _state.value.files.busy != null) return
-        val usable = entries.filterNot { it.isBroken }
-        if (usable.isEmpty()) {
-            _state.update { it.copy(notice = "No hay archivos que compartir.") }
-            return
-        }
-        startFileTask {
-            val items = withContext(Dispatchers.IO) { usable.map { fileSystem.resolveForShare(it.guestPath) } }
-            if (!_state.value.files.open) return@startFileTask
-            when (val plan = SharePlanner.plan(items.map { ShareCandidate(it.name, it.isDirectory) })) {
-                null -> throw GuestFsException("No hay archivos que compartir.")
-                is SharePlan.SendFiles -> {
-                    _state.update { st ->
-                        st.copy(
-                            files = st.files.copy(
-                                busy = null,
-                                intentRequest = FileIntentRequest(
-                                    action = FileIntentAction.SEND,
-                                    files = items.map { ShareFile(it.hostFile.absolutePath, it.name) },
-                                    mimeType = commonMimeForNames(items.map { it.name }),
-                                    chooserTitle = "Compartir con",
-                                ),
-                            ),
-                        )
-                    }
-                }
-
-                is SharePlan.Zip -> {
-                    val zip = createZip(items, plan.zipName)
-                    if (!_state.value.files.open) {
-                        runCatching { zip.delete() }
-                        return@startFileTask
-                    }
-                    _state.update { st ->
-                        st.copy(
-                            files = st.files.copy(
-                                busy = null,
-                                intentRequest = FileIntentRequest(
-                                    action = FileIntentAction.SEND,
-                                    files = listOf(ShareFile(zip.absolutePath, zip.name)),
-                                    mimeType = "application/zip",
-                                    chooserTitle = "Compartir con",
-                                ),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
+        startFileAction(entries, SensitiveActionKind.SHARE, confirmedSensitive = false)
     }
 
     /**
@@ -1252,41 +1389,150 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
      * SAF tree copy, several items -> ZIP document.
      */
     fun filesSaveToPhone(entries: List<GuestEntry>) {
+        startFileAction(entries, SensitiveActionKind.SAVE, confirmedSensitive = false)
+    }
+
+    /** User accepted sharing/saving despite sensitive-looking files. */
+    fun confirmSensitiveAction() {
+        val confirm = _state.value.files.sensitiveConfirm ?: return
+        _state.update { it.copy(files = it.files.copy(sensitiveConfirm = null)) }
+        startFileAction(confirm.entries, confirm.kind, confirmedSensitive = true)
+    }
+
+    fun dismissSensitiveConfirm() {
+        _state.update { it.copy(files = it.files.copy(sensitiveConfirm = null)) }
+    }
+
+    private fun startFileAction(
+        entries: List<GuestEntry>,
+        kind: SensitiveActionKind,
+        confirmedSensitive: Boolean,
+    ) {
         if (!BuildConfig.NIGHTLY || entries.isEmpty()) return
         if (fileJob?.isActive == true || _state.value.files.busy != null) return
-        val current = _state.value.files
-        if (current.exportRequest != null || current.activeExport != null) return
+        if (kind == SensitiveActionKind.SAVE) {
+            val current = _state.value.files
+            if (current.exportRequest != null || current.activeExport != null) return
+        }
         val usable = entries.filterNot { it.isBroken }
         if (usable.isEmpty()) {
-            _state.update { it.copy(notice = "No hay archivos que guardar.") }
+            _state.update {
+                it.copy(
+                    notice = if (kind == SensitiveActionKind.SHARE) {
+                        "No hay archivos que compartir."
+                    } else {
+                        "No hay archivos que guardar."
+                    },
+                )
+            }
             return
         }
         startFileTask {
             val items = withContext(Dispatchers.IO) { usable.map { fileSystem.resolveForShare(it.guestPath) } }
-            if (!_state.value.files.open) return@startFileTask
-            val request = when {
-                items.size == 1 && items[0].isDirectory -> ExportRequest.SaveFolder(
-                    hostPath = items[0].hostFile.absolutePath,
-                    folderName = ShareCache.sanitizeFileName(items[0].name),
-                )
-
-                items.size == 1 -> ExportRequest.SaveFile(
-                    hostPath = items[0].hostFile.absolutePath,
-                    suggestedName = ShareCache.sanitizeFileName(items[0].name),
-                    mimeType = mimeForName(items[0].name),
-                )
-
-                else -> {
-                    val zip = createZip(items, ShareCache.suggestZipName(items.map { it.name }))
-                    ExportRequest.SaveZip(zipPath = zip.absolutePath, suggestedName = zip.name)
+            if (!_state.value.files.open || _state.value.files.showTrash) return@startFileTask
+            if (!confirmedSensitive) {
+                val matches = withContext(Dispatchers.IO) { findSensitiveMatches(items) }
+                if (matches.isNotEmpty()) {
+                    _state.update { st ->
+                        st.copy(
+                            files = st.files.copy(
+                                sensitiveConfirm = SensitiveConfirm(kind = kind, entries = usable, matches = matches),
+                            ),
+                        )
+                    }
+                    return@startFileTask
                 }
             }
-            if (!_state.value.files.open) {
-                if (request is ExportRequest.SaveZip) runCatching { File(request.zipPath).delete() }
-                return@startFileTask
+            when (kind) {
+                SensitiveActionKind.SHARE -> executeShare(items)
+                SensitiveActionKind.SAVE -> executeSaveToPhone(items)
             }
-            _state.update { st -> st.copy(files = st.files.copy(busy = null, exportRequest = request)) }
         }
+    }
+
+    private suspend fun executeShare(items: List<ResolvedShareItem>) {
+        when (val plan = SharePlanner.plan(items.map { ShareCandidate(it.name, it.isDirectory) })) {
+            null -> throw GuestFsException("No hay archivos que compartir.")
+            is SharePlan.SendFiles -> {
+                _state.update { st ->
+                    st.copy(
+                        files = st.files.copy(
+                            busy = null,
+                            intentRequest = FileIntentRequest(
+                                action = FileIntentAction.SEND,
+                                files = items.map { ShareFile(it.hostFile.absolutePath, it.name) },
+                                mimeType = commonMimeForNames(items.map { it.name }),
+                                chooserTitle = "Compartir con",
+                            ),
+                        ),
+                    )
+                }
+            }
+
+            is SharePlan.Zip -> {
+                val zip = createZip(items, plan.zipName)
+                if (!_state.value.files.open || _state.value.files.showTrash) {
+                    runCatching { zip.delete() }
+                    return
+                }
+                _state.update { st ->
+                    st.copy(
+                        files = st.files.copy(
+                            busy = null,
+                            intentRequest = FileIntentRequest(
+                                action = FileIntentAction.SEND,
+                                files = listOf(ShareFile(zip.absolutePath, zip.name)),
+                                mimeType = "application/zip",
+                                chooserTitle = "Compartir con",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun executeSaveToPhone(items: List<ResolvedShareItem>) {
+        val request = when {
+            items.size == 1 && items[0].isDirectory -> ExportRequest.SaveFolder(
+                hostPath = items[0].hostFile.absolutePath,
+                folderName = ShareCache.sanitizeFileName(items[0].name),
+            )
+
+            items.size == 1 -> ExportRequest.SaveFile(
+                hostPath = items[0].hostFile.absolutePath,
+                suggestedName = ShareCache.sanitizeFileName(items[0].name),
+                mimeType = mimeForName(items[0].name),
+            )
+
+            else -> {
+                val zip = createZip(items, ShareCache.suggestZipName(items.map { it.name }))
+                ExportRequest.SaveZip(zipPath = zip.absolutePath, suggestedName = zip.name)
+            }
+        }
+        if (!_state.value.files.open || _state.value.files.showTrash) {
+            if (request is ExportRequest.SaveZip) runCatching { File(request.zipPath).delete() }
+            return
+        }
+        _state.update { st -> st.copy(files = st.files.copy(busy = null, exportRequest = request)) }
+    }
+
+    /** Looks for credential-like paths in the selection and inside selected folders. */
+    private fun findSensitiveMatches(items: List<ResolvedShareItem>): List<String> {
+        val found = LinkedHashSet<String>()
+        for (item in items) {
+            val resolvedGuest = runCatching { fileSystem.resolve(item.guestPath).guestPath }.getOrNull()
+            if (SensitivePaths.isSensitive(item.guestPath) ||
+                (resolvedGuest != null && SensitivePaths.isSensitive(resolvedGuest))
+            ) {
+                found.add(item.guestPath)
+            }
+            if (item.isDirectory) {
+                found.addAll(SensitivePaths.scanFolder(item.hostFile, item.guestPath, maxMatches = MAX_SENSITIVE_REPORTED))
+            }
+            if (found.size >= MAX_SENSITIVE_REPORTED) break
+        }
+        return found.take(MAX_SENSITIVE_REPORTED)
     }
 
     fun onFileExportLaunched() {
@@ -1525,6 +1771,8 @@ class FlatwormViewModel(private val container: AppContainer) : ViewModel() {
     companion object {
         private const val MAX_LOG_LINES = 250
         private const val PROGRESS_THROTTLE_MS = 120L
+        private const val UNDO_TIMEOUT_MS = 10_000L
+        private const val MAX_SENSITIVE_REPORTED = 8
 
         fun factory(container: AppContainer): ViewModelProvider.Factory = viewModelFactory {
             initializer { FlatwormViewModel(container) }

@@ -86,12 +86,16 @@ object GuestPath {
     fun isVirtualName(name: String): Boolean = name == "proc" || name == "sys" || name == "dev"
 
     /**
-     * Mount points, the home folder and the project folders themselves are not
+     * Mount points, the home folder, the top-level rootfs system entries
+     * (`/etc`, `/usr`, `/bin`, …) and the project folders themselves are not
      * renamed/deleted from the file browser: projects are managed from the
-     * Projects surface (which also closes their live terminal sessions).
+     * Projects surface (which also closes their live terminal sessions) and
+     * the rootfs roots are only touched from a shell.
      */
     fun isProtectedFromModify(normalized: String): Boolean {
         if (normalized in PROTECTED) return true
-        return parent(normalized) == PROJECTS
+        val parent = parent(normalized) ?: return true
+        if (parent == PROJECTS) return true
+        return parent == ROOT
     }
 }

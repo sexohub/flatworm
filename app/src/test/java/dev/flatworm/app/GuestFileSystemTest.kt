@@ -2,6 +2,7 @@ package dev.flatworm.app
 
 import dev.flatworm.app.files.GuestFileSystem
 import dev.flatworm.app.files.GuestFsException
+import dev.flatworm.app.files.TrashDomain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -335,5 +336,92 @@ class GuestFileSystemTest {
         if (Files.exists(fifo)) {
             expectError("archivo normal") { fs.resolveForShare("/root/fifo") }
         }
+    }
+
+    @Test
+    fun trashMovesFilesAndFoldersAndRestoresBatch() {
+        val note = file(rootfs, "root/nota.txt", "hola")
+        val dir = File(rootfs, "root/carpeta").apply { mkdirs() }
+        file(dir, "a.txt", "a")
+        link(dir, "enlace", "/root/nota.txt")
+
+        val batch = "lote-1"
+        val noteEntry = fs.trash("/root/nota.txt", batch)
+        assertFalse(note.exists())
+        assertEquals("/root/nota.txt", noteEntry.originalGuestPath)
+        assertEquals("nota.txt", noteEntry.name)
+        assertFalse(noteEntry.isDirectory)
+        assertEquals(TrashDomain.INTERNAL, noteEntry.domain)
+
+        val dirEntry = fs.trash("/root/carpeta", batch)
+        assertTrue(dirEntry.isDirectory)
+        assertFalse(dir.exists())
+        assertEquals(setOf(noteEntry.id, dirEntry.id), fs.listTrash().map { it.id }.toSet())
+
+        // Batch restore puts the folder (and its symlink) back without following it.
+        val result = fs.restoreTrashBatch(batch)
+        assertEquals(2, result.restored)
+        assertEquals(0, result.failed)
+        assertTrue(fs.listTrash().isEmpty())
+        assertEquals("hola", note.readText())
+        assertEquals("a", File(dir, "a.txt").readText())
+        assertTrue(Files.isSymbolicLink(File(dir, "enlace").toPath()))
+    }
+
+    @Test
+    fun trashKeepsProjectItemsInExternalTrashAndHandlesCollisions() {
+        val draft = file(projects, "mi-app/borrador.txt", "draft")
+        val entry = fs.trash("/root/projects/mi-app/borrador.txt", "lote-2")
+        assertEquals(TrashDomain.EXTERNAL, entry.domain)
+        assertFalse(draft.exists())
+        assertTrue(File(projects.parentFile, ".trash/${entry.id}").exists())
+        assertFalse(File(rootfs.parentFile, "trash/${entry.id}").exists())
+
+        // Recreating the original path blocks the restore and keeps the trash item.
+        file(projects, "mi-app/borrador.txt", "nuevo")
+        expectError("Ya existe") { fs.restoreFromTrash(entry.id) }
+        assertTrue(fs.listTrash().any { it.id == entry.id })
+        assertEquals("nuevo", draft.readText())
+
+        fs.delete("/root/projects/mi-app/borrador.txt")
+        val result = fs.restoreFromTrash(entry.id)
+        assertEquals("borrador.txt", result.name)
+        assertEquals("draft", draft.readText())
+        assertTrue(fs.listTrash().isEmpty())
+    }
+
+    @Test
+    fun protectedRootsCannotBeTrashedButContentsCan() {
+        val hosts = file(rootfs, "etc/hosts", "h")
+        file(projects, "mi-app/src/main.kt", "x")
+        link(rootfs, "root/plink", "/root/projects")
+
+        expectError("raíz del sistema") { fs.trash("/etc") }
+        expectError("raíz del sistema") { fs.trash("/usr") }
+        expectError("raíz del sistema") { fs.trash("/tmp") }
+        expectError("sistema") { fs.trash("/root") }
+        expectError("Proyectos") { fs.trash("/root/projects/mi-app") }
+        expectError("Proyectos") { fs.trash("/root/plink/mi-app") }
+
+        val entry = fs.trash("/etc/hosts", "lote-3")
+        assertFalse(hosts.exists())
+        fs.restoreFromTrash(entry.id)
+        assertEquals("h", hosts.readText())
+    }
+
+    @Test
+    fun emptyTrashRemovesEverything() {
+        file(rootfs, "root/a.txt", "a")
+        file(rootfs, "root/b.txt", "b")
+        fs.trash("/root/a.txt")
+        fs.trash("/root/b.txt")
+        assertEquals(2, fs.listTrash().size)
+
+        fs.emptyTrash()
+        assertTrue(fs.listTrash().isEmpty())
+        assertFalse(File(rootfs.parentFile, "trash/a.txt").exists())
+        val leftoverMeta = File(rootfs.parentFile, "trash").listFiles()
+            ?.count { it.name.endsWith(".meta") } ?: 0
+        assertEquals(0, leftoverMeta)
     }
 }

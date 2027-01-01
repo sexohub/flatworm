@@ -5,6 +5,7 @@ import dev.flatworm.app.files.ExportRequest
 import dev.flatworm.app.files.FileIntentRequest
 import dev.flatworm.app.files.GuestEntry
 import dev.flatworm.app.files.GuestPath
+import dev.flatworm.app.files.TrashEntry
 import dev.flatworm.app.linux.Distro
 import dev.flatworm.app.linux.EnvironmentInfo
 import dev.flatworm.app.linux.InstallStep
@@ -47,6 +48,25 @@ data class AgentInstallUi(
 
 enum class FileCreateKind { FOLDER, FILE }
 
+enum class SensitiveActionKind { SHARE, SAVE }
+
+/** Confirmation shown when the selection looks like credentials/keys. */
+data class SensitiveConfirm(
+    val kind: SensitiveActionKind,
+    val entries: List<GuestEntry>,
+    val matches: List<String>,
+)
+
+/** Snackbar-like inline undo for the last batch moved to the trash. */
+data class FileUndo(val batchId: String, val count: Int)
+
+data class TrashUi(
+    val entries: List<TrashEntry> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+    val emptyConfirm: Boolean = false,
+)
+
 /** Modal progress for ZIP creation / SAF export. */
 data class FileBusy(
     val title: String,
@@ -78,6 +98,13 @@ data class FilesUi(
     val exportRequest: ExportRequest? = null,
     /** SAF picker already launched; waiting for its result. */
     val activeExport: ExportRequest? = null,
+    /** Pending confirmation for sharing/exporting sensitive-looking files. */
+    val sensitiveConfirm: SensitiveConfirm? = null,
+    /** Last delete batch that can still be undone for a few seconds. */
+    val undo: FileUndo? = null,
+    /** Papelera sub-view inside the Archivos pane. */
+    val showTrash: Boolean = false,
+    val trash: TrashUi = TrashUi(),
 )
 
 data class FlatwormUiState(

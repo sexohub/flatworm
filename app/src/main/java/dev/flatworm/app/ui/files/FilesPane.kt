@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -65,10 +66,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.flatworm.app.files.GuestEntry
 import dev.flatworm.app.files.GuestPath
+import dev.flatworm.app.files.TrashEntry
 import dev.flatworm.app.ui.FileBusy
 import dev.flatworm.app.ui.FileCreateKind
+import dev.flatworm.app.ui.FileUndo
+import dev.flatworm.app.ui.FilesUi
 import dev.flatworm.app.ui.FlatwormUiState
 import dev.flatworm.app.ui.FlatwormViewModel
+import dev.flatworm.app.ui.SensitiveActionKind
+import dev.flatworm.app.ui.SensitiveConfirm
 import dev.flatworm.app.ui.components.FwConfirmDialog
 import dev.flatworm.app.ui.components.FwTextInputDialog
 import dev.flatworm.app.ui.components.MonoText
@@ -83,6 +89,9 @@ import dev.flatworm.app.ui.theme.Secondary
 import dev.flatworm.app.ui.theme.Surface1
 import dev.flatworm.app.ui.theme.Surface2
 import dev.flatworm.app.util.formatBytes
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Nightly-only "Archivos" tab inside the terminal surface, styled like Kai
@@ -93,6 +102,11 @@ import dev.flatworm.app.util.formatBytes
 @Composable
 fun FilesPane(state: FlatwormUiState, vm: FlatwormViewModel, modifier: Modifier = Modifier) {
     val files = state.files
+    if (files.showTrash) {
+        TrashPane(files = files, vm = vm, modifier = modifier)
+        TrashDialogs(files, vm)
+        return
+    }
     val selectedEntries = remember(files.entries, files.selection) {
         files.entries.filter { it.guestPath in files.selection }
     }
@@ -106,7 +120,12 @@ fun FilesPane(state: FlatwormUiState, vm: FlatwormViewModel, modifier: Modifier 
             onRefresh = vm::filesRefresh,
             onCreateFolder = { vm.filesRequestCreate(FileCreateKind.FOLDER) },
             onCreateFile = { vm.filesRequestCreate(FileCreateKind.FILE) },
+            onOpenTrash = vm::openTrash,
         )
+        files.undo?.let { undo ->
+            Spacer(Modifier.height(8.dp))
+            FileUndoBar(undo = undo, onUndo = vm::filesUndoDelete)
+        }
         if (selectedEntries.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             FileSelectionBar(
@@ -163,6 +182,7 @@ fun FilesPane(state: FlatwormUiState, vm: FlatwormViewModel, modifier: Modifier 
     }
 
     FilesDialogs(state, vm)
+    files.sensitiveConfirm?.let { confirm -> FileSensitiveDialog(confirm, vm) }
     files.busy?.let { busy -> FileBusyDialog(busy = busy, onCancel = vm::filesCancelBusy) }
 }
 
@@ -175,6 +195,7 @@ private fun FileBreadcrumbBar(
     onRefresh: () -> Unit,
     onCreateFolder: () -> Unit,
     onCreateFile: () -> Unit,
+    onOpenTrash: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val crumbs = remember(path) { GuestPath.crumbs(path) }
@@ -262,6 +283,14 @@ private fun FileBreadcrumbBar(
                         onClick = {
                             menuOpen = false
                             onCreateFile()
+                        },
+                    )
+                    HorizontalDivider(color = Border)
+                    DropdownMenuItem(
+                        text = { Text("Papelera", color = Ink, fontSize = 14.sp) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenTrash()
                         },
                     )
                 }
@@ -467,10 +496,15 @@ private fun EntryGlyph(entry: GuestEntry) {
         entry.isDirectory -> Amber
         else -> Muted
     }
+    FileGlyph(isDirectory = entry.isDirectory, color = color)
+}
+
+@Composable
+private fun FileGlyph(isDirectory: Boolean, color: Color) {
     Canvas(modifier = Modifier.size(24.dp)) {
         val w = size.width
         val h = size.height
-        if (entry.isDirectory) {
+        if (isDirectory) {
             // Folder: small tab + body, like Kai Build's yellow folders.
             drawRoundRect(
                 color = color,
@@ -513,6 +547,210 @@ private fun entryMeta(entry: GuestEntry): String = when {
     entry.isDirectory -> "Carpeta"
     entry.isFile -> formatBytes(entry.sizeBytes ?: 0L)
     else -> "Archivo especial"
+}
+
+@Composable
+private fun FileUndoBar(undo: FileUndo, onUndo: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = Surface2,
+        border = BorderStroke(1.dp, BorderBright),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (undo.count == 1) "1 elemento movido a la papelera" else "${undo.count} elementos movidos a la papelera",
+                color = Secondary,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+            )
+            Text(
+                text = "Deshacer",
+                color = Phosphor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onUndo)
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileSensitiveDialog(confirm: SensitiveConfirm, vm: FlatwormViewModel) {
+    val shown = confirm.matches.take(4)
+    val extra = confirm.matches.size - shown.size
+    val list = buildString {
+        shown.forEach { match ->
+            append("· ")
+            append(match)
+            append('\n')
+        }
+        if (extra > 0) append("… y $extra más\n")
+    }
+    val isShare = confirm.kind == SensitiveActionKind.SHARE
+    FwConfirmDialog(
+        title = "Archivos sensibles",
+        message = "La selección contiene posibles credenciales o claves:\n$list\n" +
+            "Solo continúa si quieres ${if (isShare) "compartir" else "guardar"} estos datos.",
+        confirmLabel = if (isShare) "Compartir igualmente" else "Guardar igualmente",
+        onConfirm = vm::confirmSensitiveAction,
+        onDismiss = vm::dismissSensitiveConfirm,
+    )
+}
+
+@Composable
+private fun TrashPane(files: FilesUi, vm: FlatwormViewModel, modifier: Modifier = Modifier) {
+    val trash = files.trash
+    Column(modifier = modifier.fillMaxSize()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = Surface1,
+            border = BorderStroke(1.dp, Border),
+        ) {
+            Row(
+                modifier = Modifier.height(52.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = vm::closeTrash, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Volver a archivos",
+                        tint = Ink,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(
+                    text = "Papelera",
+                    color = Ink,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f).padding(start = 4.dp),
+                )
+                if (trash.entries.isNotEmpty() && !trash.loading) {
+                    Text(
+                        text = "Vaciar",
+                        color = Danger,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = vm::filesRequestEmptyTrash)
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                    )
+                }
+                IconButton(onClick = vm::filesRefresh, enabled = !trash.loading, modifier = Modifier.size(40.dp)) {
+                    if (trash.loading) {
+                        CircularProgressIndicator(Modifier.size(16.dp), color = Phosphor, strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = "Actualizar papelera", tint = Ink, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                trash.loading && trash.entries.isEmpty() -> FilesMessage(text = "Leyendo la papelera…", loading = true)
+                trash.error != null -> FilesMessage(text = trash.error, onRetry = vm::filesRefresh)
+                trash.entries.isEmpty() -> FilesMessage(text = "La papelera está vacía")
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(trash.entries, key = { it.id }) { entry ->
+                        TrashCard(entry = entry, onRestore = { vm.restoreTrashEntry(entry) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashCard(entry: TrashEntry, onRestore: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Surface1)
+            .border(1.dp, Border, shape)
+            .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FileGlyph(isDirectory = entry.isDirectory, color = if (entry.isDirectory) Amber else Muted)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.name,
+                color = Ink,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            MonoText(
+                text = entry.originalGuestPath,
+                color = Secondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(2.dp))
+            MonoText(
+                text = "${trashDate(entry.deletedAt)} · ${if (entry.isDirectory) "Carpeta" else "Archivo"}",
+                color = Muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+        }
+        Text(
+            text = "Restaurar",
+            color = Phosphor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onRestore)
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+        )
+    }
+}
+
+private fun trashDate(epochMs: Long): String =
+    SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault()).format(Date(epochMs))
+
+@Composable
+private fun TrashDialogs(files: FilesUi, vm: FlatwormViewModel) {
+    if (files.trash.emptyConfirm) {
+        val count = files.trash.entries.size
+        FwConfirmDialog(
+            title = "Vaciar papelera",
+            message = if (count == 0) {
+                "La papelera está vacía."
+            } else {
+                "Se borrarán definitivamente $count ${if (count == 1) "elemento" else "elementos"} de la papelera " +
+                    "y no se puede deshacer."
+            },
+            confirmLabel = "Vaciar",
+            destructive = true,
+            onConfirm = vm::filesConfirmEmptyTrash,
+            onDismiss = vm::filesDismissEmptyTrash,
+        )
+    }
 }
 
 @Composable

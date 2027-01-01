@@ -3,6 +3,7 @@ package dev.flatworm.app.files
 import dev.flatworm.app.util.deleteTreeNoFollow
 import java.io.File
 import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -51,6 +52,10 @@ class GuestFileSystem(
     private val rootfsDir: File,
     private val projectsDir: File,
     private val tmpDir: File,
+    private val trashStore: TrashStore = TrashStore(
+        internalDir = File(rootfsDir.parentFile ?: rootfsDir, "trash"),
+        externalDir = File(projectsDir.parentFile ?: projectsDir, ".trash"),
+    ),
 ) {
 
     fun resolve(guestPath: String, followLast: Boolean = true): ResolvedGuestPath {
@@ -207,6 +212,108 @@ class GuestFileSystem(
     }
 
     // ------------------------------------------------------------------
+    // Papelera: mover en vez de borrar, restaurar y deshacer
+    // ------------------------------------------------------------------
+
+    fun trash(guestPath: String, batchId: String = UUID.randomUUID().toString()): TrashEntry {
+        val normalized = GuestPath.normalize(guestPath) ?: throw GuestFsException("Ruta no válida.")
+        val resolved = resolve(normalized, followLast = false)
+        ensureModifiable(resolved.guestPath)
+        val source = resolved.hostFile
+        val name = GuestPath.nameOf(resolved.guestPath).ifEmpty { source.name }
+        val attrs = readAttrs(source.toPath(), follow = false)
+            ?: throw GuestFsException("«$name» ya no existe.")
+        if (!Files.exists(source.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw GuestFsException("«$name» ya no existe.")
+        }
+        // Project files live on external storage; keep their trash on the same
+        // filesystem so the move is an atomic rename. Everything else
+        // (rootfs and /tmp) shares filesDir/linux with the internal trash.
+        val domain = if (resolved.guestPath == GuestPath.PROJECTS ||
+            resolved.guestPath.startsWith("${GuestPath.PROJECTS}/")
+        ) {
+            TrashDomain.EXTERNAL
+        } else {
+            TrashDomain.INTERNAL
+        }
+        return try {
+            trashStore.moveToTrash(
+                source = source,
+                domain = domain,
+                originalGuestPath = resolved.guestPath,
+                name = name,
+                isDirectory = attrs.isDirectory,
+                batchId = batchId,
+            )
+        } catch (t: Throwable) {
+            throw GuestFsException("No se pudo mover «$name» a la papelera.")
+        }
+    }
+
+    fun listTrash(): List<TrashEntry> = trashStore.entries()
+
+    /** Restores one trashed item to its original guest path; fails if it is occupied. */
+    fun restoreFromTrash(id: String): TrashEntry {
+        val entry = trashStore.entries().firstOrNull { it.id == id }
+            ?: throw GuestFsException("El elemento ya no está en la papelera.")
+        val original = GuestPath.normalize(entry.originalGuestPath)
+            ?: throw GuestFsException("La ruta original no es válida.")
+        ensureModifiable(original)
+        val parentGuest = GuestPath.parent(original)
+            ?: throw GuestFsException("No se puede restaurar en la raíz.")
+        GuestPath.validateName(entry.name)?.let { throw GuestFsException("El nombre guardado no es válido.") }
+        val parent = resolve(parentGuest).hostFile
+        if (!parent.isDirectory) throw GuestFsException("La carpeta original ya no existe.")
+        val destination = File(parent, entry.name)
+        if (Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw GuestFsException("Ya existe «${entry.name}» en $parentGuest.")
+        }
+        try {
+            trashStore.restore(entry, destination)
+        } catch (e: FileAlreadyExistsException) {
+            throw GuestFsException("Ya existe «${entry.name}» en $parentGuest.")
+        } catch (t: Throwable) {
+            throw GuestFsException("No se pudo restaurar «${entry.name}».")
+        }
+        return entry
+    }
+
+    /** Restores every item of a delete batch (shallowest original paths first). */
+    fun restoreTrashBatch(batchId: String): TrashRestoreResult {
+        val pending = trashStore.entries()
+            .filter { it.batchId == batchId }
+            .sortedBy { it.originalGuestPath.length }
+        var restored = 0
+        var failed = 0
+        var firstError: String? = null
+        for (entry in pending) {
+            runCatching { restoreFromTrash(entry.id) }
+                .onSuccess { restored++ }
+                .onFailure { t ->
+                    failed++
+                    if (firstError == null) firstError = t.message ?: "No se pudo restaurar «${entry.name}»."
+                }
+        }
+        return TrashRestoreResult(restored, failed, firstError)
+    }
+
+    fun emptyTrash() {
+        try {
+            trashStore.empty()
+        } catch (t: Throwable) {
+            throw GuestFsException("No se pudo vaciar la papelera.")
+        }
+    }
+
+    /** Old or oversized trash is removed off the main thread at startup/on demand. */
+    fun pruneTrash(
+        maxAgeMs: Long = TrashStore.DEFAULT_MAX_AGE_MS,
+        maxTotalBytes: Long = TrashStore.DEFAULT_MAX_TOTAL_BYTES,
+    ) {
+        runCatching { trashStore.prune(maxAgeMs, maxTotalBytes) }
+    }
+
+    // ------------------------------------------------------------------
 
     private fun createEntry(parentGuestPath: String, rawName: String, directory: Boolean): String {
         val name = validatedName(rawName)
@@ -231,15 +338,19 @@ class GuestFileSystem(
     }
 
     private fun ensureModifiable(normalized: String) {
-        if (GuestPath.isProtectedFromModify(normalized)) {
-            throw GuestFsException(
-                if (GuestPath.parent(normalized) == GuestPath.PROJECTS) {
+        if (!GuestPath.isProtectedFromModify(normalized)) return
+        throw GuestFsException(
+            when {
+                GuestPath.parent(normalized) == GuestPath.PROJECTS ->
                     "Los proyectos se renombran o eliminan desde la pantalla de Proyectos."
-                } else {
+
+                GuestPath.parent(normalized) == GuestPath.ROOT ->
+                    "Las carpetas y archivos raíz del sistema no se pueden renombrar ni eliminar desde Archivos."
+
+                else ->
                     "Esa carpeta es parte del sistema y no se puede modificar desde Archivos."
-                },
-            )
-        }
+            },
+        )
     }
 
     private fun hostForGuest(normalizedGuest: String): File {
